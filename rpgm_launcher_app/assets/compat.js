@@ -176,11 +176,27 @@
         };
     }
 
+    // Cache existsSync and small UTF-8 text reads (e.g. save files / global.rpgsave) so plugins
+    // like BB_CustomSaveWindow / MNKR_MaxSave don't hit AndroidBridge + /sdcard FUSE 50+ times.
+    var existsCache = Object.create(null);
+    var textCache = Object.create(null);
+    var TEXT_CACHE_MAX_LEN = 2 * 1024 * 1024;
+    function invalidatePath(n) {
+        delete existsCache[n];
+        delete textCache[n];
+    }
+
     var fs = {
         constants: { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1 },
-        existsSync: function (p) { return !!bridge.exists(normalize(p)); },
+        existsSync: function (p) {
+            var n = normalize(p);
+            if (n in existsCache) return existsCache[n];
+            var ok = !!bridge.exists(n);
+            existsCache[n] = ok;
+            return ok;
+        },
         accessSync: function (p) {
-            if (!bridge.exists(normalize(p))) throw makeErr('ENOENT', p);
+            if (!fs.existsSync(p)) throw makeErr('ENOENT', p);
         },
         readdirSync: function (p, opts) {
             var n = normalize(p);
@@ -194,7 +210,7 @@
         },
         statSync: function (p) {
             var n = normalize(p);
-            if (!bridge.exists(n)) throw makeErr('ENOENT', n);
+            if (!fs.existsSync(n)) throw makeErr('ENOENT', n);
             var isD = !!bridge.isDir(n);
             var sz = isD ? 0 : Number(bridge.fileSize(n) || 0);
             var now = new Date();
@@ -209,33 +225,51 @@
                 isSymbolicLink: function () { return false; }
             };
         },
-        mkdirSync: function (p) { bridge.mkdir(normalize(p)); },
+        mkdirSync: function (p) {
+            var n = normalize(p);
+            bridge.mkdir(n);
+            existsCache[n] = true;
+        },
         writeFileSync: function (p, data) {
             var n = normalize(p);
-            if (data instanceof Uint8Array) bridge.writeBase64(n, uint8ToBase64(data));
-            else bridge.writeText(n, String(data));
+            if (data instanceof Uint8Array) {
+                bridge.writeBase64(n, uint8ToBase64(data));
+                delete textCache[n];
+            } else {
+                var s = String(data);
+                bridge.writeText(n, s);
+                if (s.length <= TEXT_CACHE_MAX_LEN) textCache[n] = s; else delete textCache[n];
+            }
+            existsCache[n] = true;
         },
         appendFileSync: function (p, data) {
             var n = normalize(p);
-            var cur = bridge.readText(n);
-            bridge.writeText(n, (cur || '') + String(data));
+            var cur = (n in textCache) ? textCache[n] : bridge.readText(n);
+            var next = (cur || '') + String(data);
+            bridge.writeText(n, next);
+            existsCache[n] = true;
+            if (next.length <= TEXT_CACHE_MAX_LEN) textCache[n] = next; else delete textCache[n];
         },
         readFileSync: function (p, opts) {
             var n = normalize(p);
             var enc = typeof opts === 'string' ? opts : (opts && opts.encoding);
             if (enc && enc.toLowerCase().indexOf('utf') === 0) {
+                if (n in textCache) return textCache[n];
                 var txt = bridge.readText(n);
                 if (txt === null || txt === undefined) throw makeErr('ENOENT', n);
+                existsCache[n] = true;
+                if (txt.length <= TEXT_CACHE_MAX_LEN) textCache[n] = txt;
                 return txt;
             }
             var b64 = bridge.readBase64(n);
             if (b64 === null || b64 === undefined) throw makeErr('ENOENT', n);
+            existsCache[n] = true;
             if (enc === 'base64') return b64;
             return decorateBuf(base64ToUint8(b64));
         },
-        unlinkSync: function (p) { bridge.unlink(normalize(p)); },
-        rmSync: function (p) { bridge.unlink(normalize(p)); },
-        rmdirSync: function (p) { bridge.unlink(normalize(p)); },
+        unlinkSync: function (p) { var n = normalize(p); bridge.unlink(n); invalidatePath(n); },
+        rmSync: function (p) { var n = normalize(p); bridge.unlink(n); invalidatePath(n); },
+        rmdirSync: function (p) { var n = normalize(p); bridge.unlink(n); invalidatePath(n); },
         copyFileSync: function (src, dst) {
             var data = fs.readFileSync(src);
             fs.writeFileSync(dst, data);
@@ -543,10 +577,24 @@
         cpus: function () { return [{ model: 'ARM64', speed: 2000 }]; },
         EOL: '\n'
     };
+    function makeDummyChild() {
+        var ch = new EventEmitter();
+        ch.pid = 1;
+        ch.stdout = new EventEmitter();
+        ch.stderr = new EventEmitter();
+        ch.stdin = { write: function () {}, end: function () {} };
+        ch.kill = function () {};
+        ch.unref = function () {};
+        return ch;
+    }
     var cpMod = {
-        exec: function () {}, execSync: function () { return ''; },
-        spawn: function () { return new EventEmitter(); },
-        fork: function () { return new EventEmitter(); }
+        exec: function () { return makeDummyChild(); },
+        execFile: function () { return makeDummyChild(); },
+        execSync: function () { return ''; },
+        execFileSync: function () { return ''; },
+        spawn: function () { return makeDummyChild(); },
+        spawnSync: function () { return { status: 0, stdout: '', stderr: '', pid: 1 }; },
+        fork: function () { return makeDummyChild(); }
     };
 
     var modules = {
@@ -589,7 +637,20 @@
         try {
             var r = ev.reason;
             var msg = r ? (r.stack || r.message || String(r)) : 'Unhandled promise rejection';
+            // Suppress harmless Chromium media AbortError when pause() interrupts a pending play()
+            // (e.g. during Android screen lock/minimize) so game error screens don't pop up
+            if (msg.indexOf('play() request was interrupted') >= 0
+                    || (r && r.name === 'AbortError' && msg.indexOf('play()') >= 0)) {
+                ev.preventDefault();
+                ev.stopImmediatePropagation();
+                return;
+            }
             if (bridge && bridge.logError) bridge.logError('PROMISE', msg);
+            // Prevent mod loaders from fatal-crashing if an APNG was previously compressed to WebP
+            if (msg.indexOf('Unexpected end of stream') >= 0) {
+                ev.preventDefault();
+                ev.stopImmediatePropagation();
+            }
         } catch (e) {}
     });
 }());

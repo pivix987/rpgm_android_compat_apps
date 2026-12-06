@@ -328,6 +328,9 @@ public class MainActivity extends Activity {
         labels.add("📋  Copy Key Layout to…");
         acts.add(() -> showCopyLayoutDialog(g));
 
+        labels.add("💾  Transfer Saves From…");
+        acts.add(() -> showTransferSavesDialog(g));
+
         labels.add("⭐  Set as Default Key Layout");
         acts.add(() -> {
             String layout = effectiveLayoutFor(g);
@@ -375,6 +378,151 @@ public class MainActivity extends Activity {
                 .setTitle(g.title)
                 .setItems(labels.toArray(new String[0]), (d, which) -> acts.get(which).run())
                 .show();
+    }
+
+    private File effectiveSaveDir(GameConfig.GameEntry g) {
+        GameConfig.Settings s = GameConfig.effectiveSettings(library, g);
+        if (s.saveInGameFolder) {
+            return new File(new File(g.gameRootPath), "save");
+        }
+        return new File(new File(getFilesDir(), "saves"), g.id);
+    }
+
+    private int countSaveFiles(File dir) {
+        if (dir == null || !dir.isDirectory()) return 0;
+        File[] files = dir.listFiles();
+        if (files == null) return 0;
+        int n = 0;
+        for (File f : files) if (f.isFile() && !f.getName().endsWith(".tmp")) n++;
+        return n;
+    }
+
+    private void showTransferSavesDialog(final GameConfig.GameEntry targetGame) {
+        if (!hasStorageAccess()) {
+            requestStorageAccess();
+            return;
+        }
+        final List<String> labels = new ArrayList<>();
+        final List<Runnable> actions = new ArrayList<>();
+
+        labels.add("📁  Browse Any Folder on Storage…");
+        actions.add(() -> {
+            File start = new File(targetGame.gameRootPath).getParentFile();
+            if (start == null || !start.isDirectory()) start = new File(Environment.getExternalStorageDirectory(), "Download");
+            if (!start.isDirectory()) start = Environment.getExternalStorageDirectory();
+            showSaveSourceBrowser(start, targetGame);
+        });
+
+        for (final GameConfig.GameEntry other : library.games) {
+            if (other == targetGame) continue;
+            final File srcDir = effectiveSaveDir(other);
+            int cnt = countSaveFiles(srcDir);
+            labels.add("🎮  " + other.title + "  (" + cnt + (cnt == 1 ? " save file)" : " save files)"));
+            actions.add(() -> confirmAndCopySaves(srcDir, other.title, targetGame));
+        }
+
+        darkDialog()
+                .setTitle("Transfer Saves Into: " + targetGame.title)
+                .setItems(labels.toArray(new String[0]), (d, which) -> actions.get(which).run())
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showSaveSourceBrowser(final File dir, final GameConfig.GameEntry targetGame) {
+        File[] raw = dir.listFiles();
+        List<File> dirs = new ArrayList<>();
+        if (raw != null) {
+            Arrays.sort(raw, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+            for (File f : raw) {
+                if (f.isDirectory() && !f.getName().startsWith(".")) dirs.add(f);
+            }
+        }
+        List<String> labels = new ArrayList<>();
+        final boolean hasParent = dir.getParentFile() != null;
+        if (hasParent) labels.add("⬆ .. (Up one folder)");
+        for (File f : dirs) labels.add("📁 " + f.getName() + "/");
+
+        darkDialog()
+                .setTitle("Pick Old Game or save/ Folder\n" + shortenPath(dir.getAbsolutePath()))
+                .setItems(labels.toArray(new String[0]), (d, which) -> {
+                    int idx = which;
+                    if (hasParent) {
+                        if (idx == 0) {
+                            showSaveSourceBrowser(dir.getParentFile(), targetGame);
+                            return;
+                        }
+                        idx--;
+                    }
+                    showSaveSourceBrowser(dirs.get(idx), targetGame);
+                })
+                .setPositiveButton("Use This Folder", (d, w) -> {
+                    File resolved = resolveSaveFolderFromPicked(dir);
+                    confirmAndCopySaves(resolved, shortenPath(resolved.getAbsolutePath()), targetGame);
+                })
+                .setNeutralButton("Storage Root", (d, w) -> showSaveSourceBrowser(Environment.getExternalStorageDirectory(), targetGame))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private File resolveSaveFolderFromPicked(File picked) {
+        if (picked == null || !picked.isDirectory()) return picked;
+        if (picked.getName().equalsIgnoreCase("save")) return picked;
+        File directSave = new File(picked, "save");
+        if (directSave.isDirectory() && countSaveFiles(directSave) > 0) return directSave;
+        File wwwSave = new File(picked, "www/save");
+        if (wwwSave.isDirectory() && countSaveFiles(wwwSave) > 0) return wwwSave;
+        return picked;
+    }
+
+    private void confirmAndCopySaves(final File srcDir, final String srcLabel, final GameConfig.GameEntry targetGame) {
+        int srcCount = countSaveFiles(srcDir);
+        if (srcCount == 0) {
+            Toast.makeText(this, "No save files found in " + srcLabel, Toast.LENGTH_LONG).show();
+            return;
+        }
+        final File dstDir = effectiveSaveDir(targetGame);
+        if (dstDir.getAbsolutePath().equals(srcDir.getAbsolutePath())) {
+            Toast.makeText(this, "Source and destination save folders are the same.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        int dstCount = countSaveFiles(dstDir);
+        String msg = "Copy " + srcCount + " save file(s) from:\n" + srcLabel
+                + "\n\nInto:\n" + targetGame.title + " (" + shortenPath(dstDir.getAbsolutePath()) + ")"
+                + (dstCount > 0 ? ("\n\nWarning: Destination already has " + dstCount + " save file(s) — matching slots will be overwritten.") : "")
+                + "\n\nOriginal saves will NOT be deleted.";
+
+        darkDialog()
+                .setTitle("Confirm Save Transfer")
+                .setMessage(msg)
+                .setPositiveButton("Transfer Saves", (d, w) -> {
+                    int copied = copySaveDirectory(srcDir, dstDir);
+                    Toast.makeText(this,
+                            copied > 0 ? ("Transferred " + copied + " save file(s) to " + targetGame.title)
+                                    : "Failed to copy save files.",
+                            Toast.LENGTH_LONG).show();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private int copySaveDirectory(File srcDir, File dstDir) {
+        if (!dstDir.exists() && !dstDir.mkdirs()) return 0;
+        File[] files = srcDir.listFiles();
+        if (files == null) return 0;
+        int copied = 0;
+        byte[] buf = new byte[32768];
+        for (File f : files) {
+            if (!f.isFile() || f.getName().endsWith(".tmp")) continue;
+            File out = new File(dstDir, f.getName());
+            try (java.io.FileInputStream in = new java.io.FileInputStream(f);
+                 java.io.FileOutputStream os = new java.io.FileOutputStream(out)) {
+                int n;
+                while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+                copied++;
+            } catch (Exception ignored) {
+            }
+        }
+        return copied;
     }
 
     private void showErrorLogDialog(final GameConfig.GameEntry g) {
@@ -511,8 +659,12 @@ public class MainActivity extends Activity {
         box.addView(spacer(10));
         box.addView(makeText("Cheats & Controls", 13, ACCENT, true));
         final CheckBox cheatCheck = makeCheck("Enable built-in universal Cheat Menu", base.enableCheats);
+        final CheckBox jpTransCheck = makeCheck("Translate Japanese cheat labels to English (offline)", base.translateJpCheats);
+        final CheckBox npcCheck = makeCheck("Easier NPC interact (tap head/body & auto-interact from any angle)", base.easierNpcInteract);
         final CheckBox padCheck = makeCheck("Show on-screen Gamepad by default", base.showGamepad);
         box.addView(cheatCheck);
+        box.addView(jpTransCheck);
+        box.addView(npcCheck);
         box.addView(padCheck);
 
         final TextView opLabel = makeText("Gamepad Opacity: " + base.gamepadOpacity + "%", 13, TEXT_MAIN, false);
@@ -569,6 +721,8 @@ public class MainActivity extends Activity {
                     base.saveInGameFolder = saveFolderCheck.isChecked();
                     base.debugWebView = debugCheck.isChecked();
                     base.enableCheats = cheatCheck.isChecked();
+                    base.translateJpCheats = jpTransCheck.isChecked();
+                    base.easierNpcInteract = npcCheck.isChecked();
                     base.showGamepad = padCheck.isChecked();
                     base.gamepadOpacity = 20 + opBar.getProgress();
                     base.gamepadScale = 70 + scBar.getProgress();

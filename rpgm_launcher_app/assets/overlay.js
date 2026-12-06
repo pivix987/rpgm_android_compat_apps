@@ -55,9 +55,15 @@
         { id: 'macro_hidebox', label: 'Hide',   name: '★ Hide / Show Textbox',       macro: 'hidebox' },
         { id: 'macro_unstick', label: 'Fix',    name: '★ Unstick Cutscene / Route',  macro: 'unstick' },
         { id: 'macro_cheats',  label: 'Cheats', name: '★ Open Cheat Menu',           macro: 'cheats' },
+        { id: 'macro_move',    label: 'Move',   name: '★ Cycle Move Speed',          macro: 'move' },
         { id: 'macro_speed',   label: '2x',     name: '★ Cycle Game Speed',          macro: 'speed' },
         { id: 'macro_save',    label: 'Save',   name: '★ Open Save Menu',            macro: 'save' },
+        { id: 'macro_qsave',   label: 'QSave',  name: '★ 1-Tap Quick Save',          macro: 'qsave' },
+        { id: 'macro_qload',   label: 'QLoad',  name: '★ 1-Tap Quick Load',          macro: 'qload' },
+        { id: 'macro_rewind',  label: '⏪',     name: '★ Rewind (Before Dialog/Choice)', macro: 'rewind' },
+        { id: 'macro_snap',    label: 'Snap',   name: '★ Snapshot Vars/Switches',    macro: 'snap' },
         { id: 'macro_heal',    label: 'Heal',   name: '★ Full Party Recover',        macro: 'heal' },
+        { id: 'macro_endturn', label: 'End',    name: '★ End Turn (Battle)',         macro: 'endturn' },
         { id: 'macro_win',     label: 'Win',    name: '★ Instant Battle Win',        macro: 'win' }
     ];
 
@@ -133,8 +139,12 @@
 
     function pressVirtualKey(entry) {
         if (!entry) return;
-        // Pressing X / Cancel always cancels Auto-Dialog immediately
+        // Pressing X / Escape collapses the top dropdown bar if it's open, and cancels Auto-Dialog
         if (entry.id === 'escape' || entry.rpgm === 'escape') {
+            if (barOpen) {
+                setBarOpen(false);
+                return;
+            }
             if (window.FastPlayCheats && FastPlayCheats.cancelAuto && FastPlayCheats.cancelAuto()) {
                 toast('Auto-Dialog: OFF');
             }
@@ -144,10 +154,18 @@
             return;
         }
         var name = entry.rpgm || (window.Input && Input.keyMapper && Input.keyMapper[entry.keyCode]);
+        // Clear stale touch/mouse hover coordinates when using D-Pad so mouse-hover menu plugins
+        // don't snap the cursor back to the previously hovered dialog choice!
+        if (name === 'up' || name === 'down' || name === 'left' || name === 'right') {
+            if (window.TouchInput) {
+                TouchInput._mouseX = -9999;
+                TouchInput._mouseY = -9999;
+            }
+        }
         if (name && window.Input && Input._currentState) {
             Input._currentState[name] = true;
             heldKeys[name] = (heldKeys[name] || 0) + 1;
-            latchedUntilUpdate[name] = 2; // survive at least 2 Input.update frames
+            latchedUntilUpdate[name] = 1; // survive at least 1 Input.update frame
         }
         sendKeyEvent('keydown', entry);
     }
@@ -160,18 +178,21 @@
             if (heldKeys[name] === 0) {
                 if (!(latchedUntilUpdate[name] > 0)) {
                     Input._currentState[name] = false;
+                    sendKeyEvent('keyup', entry);
                 } else {
-                    // Failsafe timer in case a game plugin overwrites Input.update
+                    // Wait one tick so the tap registers cleanly, then release once
                     setTimeout(function () {
                         if (!(heldKeys[name] > 0) && window.Input && Input._currentState) {
                             latchedUntilUpdate[name] = 0;
                             Input._currentState[name] = false;
+                            sendKeyEvent('keyup', entry);
                         }
-                    }, 65);
+                    }, 35);
                 }
             }
+        } else {
+            sendKeyEvent('keyup', entry);
         }
-        sendKeyEvent('keyup', entry);
     }
 
     function setDirState(dir, down) {
@@ -223,6 +244,11 @@
         } else if (macro === 'cheats') {
             if (window.FastPlayCheats) window.FastPlayCheats.toggle();
             else toast('Cheat menu disabled in settings');
+        } else if (macro === 'move') {
+            if (window.FastPlayCheats && FastPlayCheats.cycleMoveSpeed) {
+                var mm = FastPlayCheats.cycleMoveSpeed();
+                toast('Move Speed: ' + mm.label);
+            }
         } else if (macro === 'speed') {
             cycleSpeed();
         } else if (macro === 'save') {
@@ -230,8 +256,18 @@
                 SceneManager.push(Scene_Save);
                 toast('Opened Save Menu');
             }
+        } else if (macro === 'qsave') {
+            if (window.FastPlayCheats && FastPlayCheats.quickSave) FastPlayCheats.quickSave();
+        } else if (macro === 'qload') {
+            if (window.FastPlayCheats && FastPlayCheats.quickLoad) FastPlayCheats.quickLoad();
+        } else if (macro === 'rewind') {
+            if (window.FastPlayCheats && FastPlayCheats.rewind) FastPlayCheats.rewind();
+        } else if (macro === 'snap') {
+            if (window.FastPlayCheats && FastPlayCheats.takeVarSnapshot) FastPlayCheats.takeVarSnapshot();
         } else if (macro === 'heal') {
             if (window.FastPlayCheats) window.FastPlayCheats.recoverParty();
+        } else if (macro === 'endturn') {
+            if (window.FastPlayCheats && FastPlayCheats.endTurn) FastPlayCheats.endTurn();
         } else if (macro === 'win') {
             if (window.FastPlayCheats) window.FastPlayCheats.battleVictory();
         }
@@ -342,7 +378,7 @@
         pullTab.style.opacity = String(pullBaseOpacity);
         var lastPullMs = 0;
         var openBarNow = function (e) {
-            e.preventDefault();
+            if (e.cancelable) e.preventDefault();
             e.stopPropagation();
             var now = Date.now();
             if (now - lastPullMs < 250) return;
@@ -364,7 +400,7 @@
             renderPad();
             toast(layout.visible ? 'Gamepad shown' : 'Gamepad hidden');
         });
-        speedBtnEl = addBarBtn('⚡ 1×', '', cycleSpeed);
+        var moveBarBtn = addBarBtn('👟 Move: 1×', '', function () { runMacro('move'); });
         autoBarBtnEl = addBarBtn('💬 Auto: OFF', '', function () { runMacro('auto'); });
         if (cfg.enableCheats !== false) {
             addBarBtn('📜 Log', '', function () { setBarOpen(false); runMacro('history'); });
@@ -374,31 +410,27 @@
                 if (window.FastPlayCheats) window.FastPlayCheats.toggle();
             });
         }
-        addBarBtn('💾 Save', '', function () { setBarOpen(false); runMacro('save'); });
+        addBarBtn('💾 QSave', '', function () { setBarOpen(false); runMacro('qsave'); });
+        addBarBtn('📂 QLoad', '', function () { setBarOpen(false); runMacro('qload'); });
+        addBarBtn('⏪ Back', '', function () { setBarOpen(false); runMacro('rewind'); });
         addBarBtn('🎛 Edit Keys', '', function () { setBarOpen(false); enterEditMode(); });
-        addBarBtn('⚠ Errors', '', function () { setBarOpen(false); openErrorLogModal(); });
-        addBarBtn('↻ Reload', '', function () {
-            if (bridge && bridge.reloadGame) bridge.reloadGame(); else location.reload();
-        });
-        addBarBtn('✕ Exit', 'danger', function () {
-            if (bridge && bridge.exitGame) bridge.exitGame();
+        var errBarBtn = addBarBtn('⚠ Errors', '', function () { setBarOpen(false); openErrorLogModal(); });
+        addBarBtn('⏻ Reload/Quit', 'danger', function () {
+            setBarOpen(false);
+            openReloadQuitModal();
         });
         document.body.appendChild(topBar);
 
-        // Live badge on the top pull-down tab when uncaught JS errors occur
+        // Live error count badge only inside the expanded top dropdown bar (keeps collapsed ▾ clean)
         setInterval(function () {
-            if (!pullTab || !bridge || !bridge.getErrorCount) return;
+            if (!errBarBtn || !bridge || !bridge.getErrorCount) return;
             var cnt = bridge.getErrorCount();
             if (cnt > 0) {
-                pullTab.textContent = '▾ ⚠' + cnt;
-                pullTab.style.borderColor = 'rgba(235, 90, 100, 0.9)';
-                pullTab.style.color = '#ffb3b8';
-                pullTab.style.opacity = String(Math.max(0.85, pullBaseOpacity));
+                errBarBtn.textContent = '⚠ Errors (' + cnt + ')';
+                errBarBtn.className = 'danger';
             } else {
-                pullTab.textContent = '▾';
-                pullTab.style.borderColor = 'rgba(110,145,210,0.65)';
-                pullTab.style.color = '#e2ebff';
-                pullTab.style.opacity = String(pullBaseOpacity);
+                errBarBtn.textContent = '⚠ Errors';
+                errBarBtn.className = '';
             }
         }, 1500);
 
@@ -451,6 +483,14 @@
                     autoBarBtnEl.className = idx > 0 ? 'accent' : '';
                 }
                 renderPad();
+            });
+        }
+        if (window.FastPlayCheats && FastPlayCheats.onMoveChange) {
+            FastPlayCheats.onMoveChange(function (idx, mode) {
+                if (moveBarBtn) {
+                    moveBarBtn.textContent = '👟 Move: ' + mode.label;
+                    moveBarBtn.className = idx > 0 ? 'accent' : '';
+                }
             });
         }
 
@@ -583,14 +623,16 @@
             var r = dp.getBoundingClientRect();
             var dx = cx - (r.left + r.width / 2);
             var dy = cy - (r.top + r.height / 2);
-            var dead = r.width * 0.14;
+            var dead = r.width * 0.16;
             var next = { up: false, down: false, left: false, right: false };
             if (Math.hypot(dx, dy) > dead) {
-                var angle = Math.atan2(dy, dx) * 180 / Math.PI;
-                if (angle > -150 && angle < -30) next.up = true;
-                if (angle > 30 && angle < 150) next.down = true;
-                if (Math.abs(angle) > 120) next.left = true;
-                if (Math.abs(angle) < 60) next.right = true;
+                // Use strict 4-way cardinal directions so tapping Up/Down in menus or choice boxes
+                // never accidentally fires Left/Right too.
+                if (Math.abs(dx) > Math.abs(dy)) {
+                    if (dx < 0) next.left = true; else next.right = true;
+                } else {
+                    if (dy < 0) next.up = true; else next.down = true;
+                }
             }
             ['up', 'down', 'left', 'right'].forEach(function (dir) {
                 if (next[dir] !== activeDirs[dir]) {
@@ -791,6 +833,93 @@
 
         modal.appendChild(row);
         bg.appendChild(modal);
+        document.body.appendChild(bg);
+    }
+
+    function openReloadQuitModal() {
+        var bg = document.createElement('div');
+        bg.className = 'fp-modal-bg';
+        var modal = document.createElement('div');
+        modal.className = 'fp-modal';
+        modal.style.width = 'min(340px, 90vw)';
+
+        var title = document.createElement('div');
+        title.style.cssText = 'font:700 15px sans-serif;margin-bottom:6px;color:#fff;';
+        title.textContent = '⏻ Reload / Quit Game';
+        modal.appendChild(title);
+
+        var sub = document.createElement('div');
+        sub.style.cssText = 'color:#9ab0d6;font-size:12px;margin-bottom:12px;';
+        sub.textContent = 'Choose an action below (both will ask to confirm).';
+        modal.appendChild(sub);
+
+        function addActionBtn(label, color, onClick) {
+            var b = document.createElement('button');
+            b.style.cssText = 'display:block;width:100%;padding:10px;margin-bottom:8px;border:none;border-radius:8px;'
+                + 'color:#fff;font:700 13px sans-serif;background:' + color + ';';
+            b.textContent = label;
+            b.onclick = function () { bg.remove(); onClick(); };
+            modal.appendChild(b);
+        }
+
+        addActionBtn('↻ Reload Game', '#2b5c96', function () {
+            openConfirmModal(
+                'Reload Game?',
+                'This restarts the game from the title screen. Any unsaved progress will be lost.',
+                'Reload Game',
+                function () { if (bridge && bridge.reloadGame) bridge.reloadGame(); else location.reload(); }
+            );
+        });
+
+        addActionBtn('🚪 Quit to Library', '#a83240', function () {
+            openConfirmModal(
+                'Quit Game?',
+                'Any unsaved progress will be lost. Return to the RPGM FastPlay library?',
+                'Quit Game',
+                function () { if (bridge && bridge.exitGame) bridge.exitGame(); }
+            );
+        });
+
+        addActionBtn('Cancel', '#33415e', function () {});
+
+        bg.appendChild(modal);
+        bg.onclick = function (e) { if (e.target === bg) bg.remove(); };
+        document.body.appendChild(bg);
+    }
+
+    function openConfirmModal(titleText, bodyText, confirmLabel, onConfirm) {
+        var bg = document.createElement('div');
+        bg.className = 'fp-modal-bg';
+        var modal = document.createElement('div');
+        modal.className = 'fp-modal';
+        modal.style.width = 'min(340px, 90vw)';
+
+        var title = document.createElement('div');
+        title.style.cssText = 'font:700 15px sans-serif;margin-bottom:8px;color:#ffb3b8;';
+        title.textContent = titleText;
+        modal.appendChild(title);
+
+        var msg = document.createElement('div');
+        msg.style.cssText = 'color:#cfd9ee;font-size:13px;line-height:1.4;margin-bottom:14px;';
+        msg.textContent = bodyText;
+        modal.appendChild(msg);
+
+        var row = document.createElement('div');
+        row.className = 'row';
+        var cancelBtn = document.createElement('button');
+        cancelBtn.style.background = '#33415e';
+        cancelBtn.textContent = 'Cancel';
+        cancelBtn.onclick = function () { bg.remove(); };
+        var okBtn = document.createElement('button');
+        okBtn.style.background = '#a83240';
+        okBtn.textContent = confirmLabel;
+        okBtn.onclick = function () { bg.remove(); if (onConfirm) onConfirm(); };
+        row.appendChild(cancelBtn);
+        row.appendChild(okBtn);
+        modal.appendChild(row);
+
+        bg.appendChild(modal);
+        bg.onclick = function (e) { if (e.target === bg) bg.remove(); };
         document.body.appendChild(bg);
     }
 

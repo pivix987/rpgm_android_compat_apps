@@ -3,8 +3,12 @@ package local.rpgm.shrinker;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -13,6 +17,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.Settings;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -20,11 +25,13 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -59,6 +66,7 @@ public class MainActivity extends Activity {
     private SeekBar bgQBar;
     private TextView pathRulesSummary;
     private Button pathRulesBtn;
+    private CheckBox apngPaletteCheck;
     private CheckBox audioCheck;
     private CheckBox videoCheck;
     private CheckBox joiPlayCheck;
@@ -97,15 +105,34 @@ public class MainActivity extends Activity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
+        root.setFocusable(true);
+        root.setFocusableInTouchMode(true);
+        root.requestFocus();
         int pad = dp(16);
         root.setPadding(pad, dp(28), pad, dp(24));
         scroll.addView(root);
 
-        // Header
+        // Header with version badge
+        LinearLayout headerRow = new LinearLayout(this);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = makeText("RPGM Shrinker", 22, TEXT_MAIN, true);
+        TextView verBadge = makeText("v1.1", 11, 0xFF9AC5F4, true);
+        GradientDrawable badgeBg = new GradientDrawable();
+        badgeBg.setColor(0xFF1F2B44);
+        badgeBg.setCornerRadius(dp(10));
+        badgeBg.setStroke(dp(1), 0xFF3A5282);
+        verBadge.setBackground(badgeBg);
+        verBadge.setPadding(dp(8), dp(3), dp(8), dp(3));
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        badgeLp.setMargins(dp(10), 0, 0, 0);
+        headerRow.addView(title);
+        headerRow.addView(verBadge, badgeLp);
+        root.addView(headerRow);
+
         TextView subtitle = makeText("Smart WebP/Opus/540p compressor & JoiPlay optimizer for RPG Maker MV / MZ (folder, .zip, .7z, .rar)", 13, TEXT_SUB, false);
-        subtitle.setPadding(0, dp(2), 0, dp(14));
-        root.addView(title);
+        subtitle.setPadding(0, dp(4), 0, dp(14));
         root.addView(subtitle);
 
         // Permission banner (shown only when storage access isn't granted yet)
@@ -122,6 +149,8 @@ public class MainActivity extends Activity {
 
         // Paths card
         LinearLayout pathCard = makeCard();
+        pathCard.addView(makeText("1. GAME & OUTPUT", 11, 0xFF7FA8D9, true));
+        pathCard.addView(spacer(6));
         pathCard.addView(makeText("Game Folder or Archive (.zip / .7z / .rar)", 13, TEXT_SUB, true));
         inputPathBox = makeInput(Environment.getExternalStorageDirectory().getAbsolutePath() + "/Download");
         pathCard.addView(inputPathBox);
@@ -143,11 +172,37 @@ public class MainActivity extends Activity {
 
         // Quality & Options card
         LinearLayout optCard = makeCard();
+        optCard.addView(makeText("2. QUALITY & OPTIONS", 11, 0xFF7FA8D9, true));
+        optCard.addView(spacer(8));
+
+        // 1-tap quality presets
+        LinearLayout presetRow = new LinearLayout(this);
+        presetRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button pHigh = makeButton("High (Lossless/90)", 0xFF283552);
+        Button pBal = makeButton("Balanced (95/85)", 0xFF334A75);
+        Button pMax = makeButton("Max Shrink (85/75)", 0xFF283552);
+        for (Button pb : new Button[]{pHigh, pBal, pMax}) {
+            pb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            pb.setPadding(dp(6), dp(7), dp(6), dp(7));
+        }
+        LinearLayout.LayoutParams plp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.2f);
+        plp1.setMargins(0, 0, dp(4), 0);
+        LinearLayout.LayoutParams plp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.05f);
+        plp2.setMargins(dp(2), 0, dp(2), 0);
+        LinearLayout.LayoutParams plp3 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.1f);
+        plp3.setMargins(dp(4), 0, 0, 0);
+        presetRow.addView(pHigh, plp1);
+        presetRow.addView(pBal, plp2);
+        presetRow.addView(pMax, plp3);
+        optCard.addView(presetRow);
+        optCard.addView(spacer(10));
+
         heroQLabel = makeText("CGs & Portraits Quality: 95 (high)", 14, TEXT_MAIN, false);
         heroQBar = new SeekBar(this);
-        heroQBar.setMax(25); // 75..100
+        heroQBar.setMax(26); // 75..100, 26 = Lossless WebP
         heroQBar.setProgress(20); // 95
-        heroQBar.setOnSeekBarChangeListener(simpleSeek(v -> heroQLabel.setText("CGs & Portraits Quality: " + (75 + v))));
+        heroQBar.setOnSeekBarChangeListener(simpleSeek(v -> heroQLabel.setText(
+                "CGs & Portraits Quality: " + (v >= 26 ? "Lossless WebP" : String.valueOf(75 + v)))));
         optCard.addView(heroQLabel);
         optCard.addView(heroQBar);
 
@@ -159,6 +214,10 @@ public class MainActivity extends Activity {
         bgQBar.setOnSeekBarChangeListener(simpleSeek(v -> bgQLabel.setText("Backgrounds / FX / Maps Quality: " + (65 + v))));
         optCard.addView(bgQLabel);
         optCard.addView(bgQBar);
+
+        pHigh.setOnClickListener(v -> { heroQBar.setProgress(26); bgQBar.setProgress(25); }); // Lossless / 90
+        pBal.setOnClickListener(v -> { heroQBar.setProgress(20); bgQBar.setProgress(20); });  // 95 / 85
+        pMax.setOnClickListener(v -> { heroQBar.setProgress(10); bgQBar.setProgress(10); });  // 85 / 75
 
         optCard.addView(spacer(6));
         optCard.addView(makeText("UI, pixel art, characters, tilesets & small sprites (<256 px) are kept lossless.", 12, TEXT_SUB, false));
@@ -172,6 +231,13 @@ public class MainActivity extends Activity {
         optCard.addView(pathRulesBtn);
 
         optCard.addView(spacer(10));
+        apngPaletteCheck = new CheckBox(this);
+        apngPaletteCheck.setText("Compress APNG animations with 256-color palette (~50-70% smaller; uncheck for lossless APNG)");
+        apngPaletteCheck.setTextColor(TEXT_MAIN);
+        apngPaletteCheck.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        apngPaletteCheck.setChecked(true);
+        optCard.addView(apngPaletteCheck);
+
         audioCheck = new CheckBox(this);
         audioCheck.setText("Compress Ogg audio to Opus (96/80/64/48 kbps, preserves loop points)");
         audioCheck.setTextColor(TEXT_MAIN);
@@ -187,7 +253,7 @@ public class MainActivity extends Activity {
         optCard.addView(videoCheck);
 
         joiPlayCheck = new CheckBox(this);
-        joiPlayCheck.setText("Inject JoiPlay patches (Opus loops, 60 Hz cap, 4096px fix, half-res lighting, 150 MP cache)");
+        joiPlayCheck.setText("Inject JoiPlay patches (Opus loops, 60 Hz cap, 4096px fix, half-res lighting, RAM cache guard)");
         joiPlayCheck.setTextColor(TEXT_MAIN);
         joiPlayCheck.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         joiPlayCheck.setChecked(true);
@@ -202,6 +268,7 @@ public class MainActivity extends Activity {
         startBtn = makeButton("Compress", ACCENT_GREEN);
         cancelBtn = makeButton("Cancel", ACCENT_RED);
         cancelBtn.setEnabled(false);
+        cancelBtn.setAlpha(0.45f);
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         lp.setMargins(0, 0, dp(6), 0);
@@ -217,10 +284,29 @@ public class MainActivity extends Activity {
 
         // Progress & output card
         LinearLayout outCard = makeCard();
+        LinearLayout logHdr = new LinearLayout(this);
+        logHdr.setOrientation(LinearLayout.HORIZONTAL);
+        logHdr.setGravity(Gravity.CENTER_VERTICAL);
+        TextView logTitle = makeText("3. PROGRESS & LOG", 11, 0xFF7FA8D9, true);
+        Button copyLogBtn = makeButton("Copy Log", 0xFF283552);
+        copyLogBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        copyLogBtn.setPadding(dp(10), dp(4), dp(10), dp(4));
+        copyLogBtn.setOnClickListener(v -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("RPGM Shrinker Log", outputLog.getText().toString()));
+                Toast.makeText(this, "Log copied to clipboard", Toast.LENGTH_SHORT).show();
+            }
+        });
+        logHdr.addView(logTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        logHdr.addView(copyLogBtn);
+        outCard.addView(logHdr);
+        outCard.addView(spacer(6));
+
         progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progressBar.setMax(1000);
         progressBar.setProgress(0);
-        statusLabel = makeText("Ready. Select a game folder or .zip and tap Preview Size.", 13, TEXT_SUB, false);
+        statusLabel = makeText("Ready. Select a game folder or archive and tap Preview Size.", 13, TEXT_SUB, false);
         statusLabel.setPadding(0, dp(6), 0, dp(8));
 
         outputLog = new TextView(this);
@@ -228,7 +314,7 @@ public class MainActivity extends Activity {
         outputLog.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         outputLog.setTypeface(Typeface.MONOSPACE);
         outputLog.setTextIsSelectable(true);
-        outputLog.setText("Preview and compression logs will appear here.");
+        outputLog.setText("Preview and compression logs will appear here.\nCancelling mid-run keeps completed files so you can resume with the same settings.");
 
         outCard.addView(progressBar);
         outCard.addView(statusLabel);
@@ -365,8 +451,10 @@ public class MainActivity extends Activity {
 
     private ShrinkEngine.Options readOptions() {
         ShrinkEngine.Options o = new ShrinkEngine.Options();
-        o.heroQuality = 75 + heroQBar.getProgress();
+        o.heroQuality = heroQBar.getProgress() >= 26 ? ShrinkEngine.PathRule.MODE_LOSSLESS : (75 + heroQBar.getProgress());
         o.bgQuality = 65 + bgQBar.getProgress();
+        o.compressApng = true;
+        o.apngPalette = apngPaletteCheck.isChecked();
         o.compressAudio = audioCheck.isChecked();
         o.compressVideo = videoCheck.isChecked();
         o.joiPlayPatches = joiPlayCheck.isChecked();
@@ -380,9 +468,15 @@ public class MainActivity extends Activity {
     private void setBusy(boolean isBusy) {
         busy = isBusy;
         previewBtn.setEnabled(!isBusy);
+        previewBtn.setAlpha(isBusy ? 0.45f : 1.0f);
         startBtn.setEnabled(!isBusy);
+        startBtn.setAlpha(isBusy ? 0.45f : 1.0f);
         cancelBtn.setEnabled(isBusy);
-        if (pathRulesBtn != null) pathRulesBtn.setEnabled(!isBusy);
+        cancelBtn.setAlpha(isBusy ? 1.0f : 0.45f);
+        if (pathRulesBtn != null) {
+            pathRulesBtn.setEnabled(!isBusy);
+            pathRulesBtn.setAlpha(isBusy ? 0.45f : 1.0f);
+        }
         if (isBusy) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         } else {
@@ -395,8 +489,10 @@ public class MainActivity extends Activity {
     private void updatePathRulesSummary() {
         if (pathRules.isEmpty()) {
             pathRulesSummary.setText("Path Overrides: None (using default tiers)");
+            if (pathRulesBtn != null) pathRulesBtn.setText("Path Quality Overrides…");
             return;
         }
+        if (pathRulesBtn != null) pathRulesBtn.setText("Path Quality Overrides (" + pathRules.size() + ")…");
         StringBuilder sb = new StringBuilder();
         sb.append("Path Overrides (").append(pathRules.size()).append("): ");
         for (int i = 0; i < pathRules.size(); i++) {
@@ -410,40 +506,91 @@ public class MainActivity extends Activity {
     private void openPathRulesDialog() {
         if (busy) return;
         String currentInput = inputPathBox.getText().toString().trim();
-        boolean hasMatchingScan = (lastScan != null && currentInput.equals(lastScanPath));
+        final boolean hasMatchingScan = (lastScan != null && currentInput.equals(lastScanPath));
+        final ShrinkEngine.GameScan scan = hasMatchingScan ? lastScan : null;
 
-        final List<String> labels = new ArrayList<>();
-        final List<Runnable> actions = new ArrayList<>();
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(BG_DARK);
+        root.setPadding(dp(12), dp(10), dp(12), dp(10));
 
-        // 1. Existing active rules (tap to edit or remove)
-        for (final ShrinkEngine.PathRule rule : pathRules) {
-            labels.add("★ " + rule.pattern + "  [" + rule.shortLabel() + "]");
-            actions.add(() -> showQualityPickerDialog(rule.pattern, rule));
-        }
+        // Top action bar inside visual browser
+        LinearLayout topActions = new LinearLayout(this);
+        topActions.setOrientation(LinearLayout.HORIZONTAL);
+        Button addCustomBtn = makeButton("＋ Custom Path", ACCENT);
+        addCustomBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        addCustomBtn.setPadding(dp(10), dp(7), dp(10), dp(7));
+        topActions.addView(addCustomBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        // 2. Add custom path or keyword
-        labels.add("＋ Add custom path or keyword…");
-        actions.add(this::showAddCustomPathDialog);
+        final AlertDialog[] dlgRef = new AlertDialog[1];
 
-        // 3. Either scan the game or list detected image folders
         if (!hasMatchingScan) {
-            labels.add("🔍 Scan game to pick from image folders…");
-            actions.add(this::scanForPathPicker);
+            View sp = new View(this);
+            sp.setLayoutParams(new LinearLayout.LayoutParams(dp(8), 1));
+            topActions.addView(sp);
+            Button scanBtn = makeButton("🔍 Scan Folders", ACCENT_GREEN);
+            scanBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            scanBtn.setPadding(dp(10), dp(7), dp(10), dp(7));
+            scanBtn.setOnClickListener(v -> {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                scanForPathPicker();
+            });
+            topActions.addView(scanBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        root.addView(topActions);
+        root.addView(spacer(8));
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout cards = new LinearLayout(this);
+        cards.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(cards);
+        int sheetH = Math.round(getResources().getDisplayMetrics().heightPixels * 0.68f);
+        root.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, sheetH));
+
+        final AtomicBoolean dialogClosed = new AtomicBoolean(false);
+        final java.util.concurrent.ExecutorService thumbPool = java.util.concurrent.Executors.newFixedThreadPool(2);
+
+        // Build unified list: active rules first, then top detected folders
+        List<String> shownPaths = new ArrayList<>();
+        if (hasMatchingScan) {
+            List<ShrinkEngine.FolderSummary> folders = ShrinkEngine.listImageFolders(scan);
+            // Active rules first
+            for (ShrinkEngine.PathRule r : pathRules) {
+                ShrinkEngine.FolderSummary match = null;
+                for (ShrinkEngine.FolderSummary f : folders) {
+                    if (f.path.equalsIgnoreCase(r.pattern)) { match = f; break; }
+                }
+                cards.addView(buildPathPreviewCard(r.pattern, match, scan, dialogClosed, thumbPool));
+                cards.addView(spacer(10));
+                shownPaths.add(r.pattern.toLowerCase(Locale.ROOT));
+            }
+            int added = 0;
+            for (ShrinkEngine.FolderSummary f : folders) {
+                if (added >= 24) break;
+                if (shownPaths.contains(f.path.toLowerCase(Locale.ROOT))) continue;
+                cards.addView(buildPathPreviewCard(f.path, f, scan, dialogClosed, thumbPool));
+                cards.addView(spacer(10));
+                added++;
+            }
         } else {
-            List<ShrinkEngine.FolderSummary> folders = ShrinkEngine.listImageFolders(lastScan);
-            int shown = 0;
-            for (final ShrinkEngine.FolderSummary f : folders) {
-                if (shown >= 35) break;
-                if (findRuleByPattern(f.path) != null) continue;
-                labels.add("📁 " + f.path + "  (" + formatMb(f.totalBytes) + ", " + f.imageCount + " imgs)");
-                actions.add(() -> showQualityPickerDialog(f.path, null));
-                shown++;
+            for (ShrinkEngine.PathRule r : pathRules) {
+                cards.addView(buildPathPreviewCard(r.pattern, null, null, dialogClosed, thumbPool));
+                cards.addView(spacer(10));
+            }
+            if (pathRules.isEmpty()) {
+                cards.addView(makeText("Tap 'Scan Folders' to browse image folders with live thumbnail previews, or tap '＋ Custom Path' to add a keyword rule.", 13, TEXT_SUB, false));
             }
         }
 
-        AlertDialog.Builder b = new AlertDialog.Builder(this)
+        addCustomBtn.setOnClickListener(v -> {
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
+            showAddCustomPathDialog();
+        });
+
+        AlertDialog.Builder b = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Path Quality Overrides")
-                .setItems(labels.toArray(new String[0]), (d, which) -> actions.get(which).run())
+                .setView(root)
                 .setPositiveButton("Done", null);
         if (!pathRules.isEmpty()) {
             b.setNeutralButton("Clear All", (d, w) -> {
@@ -451,7 +598,180 @@ public class MainActivity extends Activity {
                 updatePathRulesSummary();
             });
         }
-        b.show();
+        AlertDialog dlg = b.create();
+        dlg.setOnDismissListener(d -> {
+            dialogClosed.set(true);
+            thumbPool.shutdownNow();
+        });
+        dlgRef[0] = dlg;
+        dlg.show();
+    }
+
+    private View buildPathPreviewCard(final String path, final ShrinkEngine.FolderSummary summary,
+                                      final ShrinkEngine.GameScan scan,
+                                      final AtomicBoolean dialogClosed,
+                                      final java.util.concurrent.ExecutorService thumbPool) {
+        final LinearLayout card = makeCard();
+        card.setPadding(dp(11), dp(10), dp(11), dp(10));
+
+        // Header row: path + stats
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        TextView pathTv = makeText(path, 13, TEXT_MAIN, true);
+        pathTv.setSingleLine(true);
+        pathTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        hdr.addView(pathTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        if (summary != null) {
+            hdr.addView(makeText(formatMb(summary.totalBytes) + " (" + summary.imageCount + ")", 11, TEXT_SUB, false));
+        }
+        card.addView(hdr);
+
+        // Inline 1-tap quality chip rows (zero extra popups!)
+        card.addView(spacer(7));
+        final int[] chipModes = new int[]{
+                Integer.MIN_VALUE,
+                ShrinkEngine.PathRule.MODE_KEEP_ORIGINAL,
+                ShrinkEngine.PathRule.MODE_LOSSLESS,
+                98, 95, 90, 85, 75
+        };
+        final String[] chipLabels = new String[]{
+                "Default", "Orig", "Lossless", "Q98", "Q95", "Q90", "Q85", "Q75"
+        };
+        final Button[] chipBtns = new Button[chipModes.length];
+
+        final Runnable syncChips = () -> {
+            ShrinkEngine.PathRule cur = findRuleByPattern(path);
+            int activeMode = (cur != null) ? cur.quality : Integer.MIN_VALUE;
+            GradientDrawable cBg = new GradientDrawable();
+            cBg.setColor(cur != null ? 0xFF1B273E : CARD_BG);
+            cBg.setCornerRadius(dp(10));
+            cBg.setStroke(dp(1), cur != null ? ACCENT : 0xFF28324A);
+            card.setBackground(cBg);
+            for (int i = 0; i < chipBtns.length; i++) {
+                boolean on = (chipModes[i] == activeMode);
+                GradientDrawable bg = new GradientDrawable();
+                bg.setColor(on ? (activeMode == Integer.MIN_VALUE ? 0xFF394A6E : ACCENT_GREEN) : 0xFF232C42);
+                bg.setCornerRadius(dp(6));
+                if (on) bg.setStroke(dp(1), 0xFF8BE5B5);
+                chipBtns[i].setBackground(bg);
+                chipBtns[i].setTextColor(on ? Color.WHITE : 0xFFB5C3DE);
+            }
+        };
+
+        for (int rowIdx = 0; rowIdx < 2; rowIdx++) {
+            LinearLayout chipRow = new LinearLayout(this);
+            chipRow.setOrientation(LinearLayout.HORIZONTAL);
+            for (int j = 0; j < 4; j++) {
+                final int idx = rowIdx * 4 + j;
+                Button b = new Button(this);
+                b.setText(chipLabels[idx]);
+                b.setAllCaps(false);
+                b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                b.setPadding(dp(4), dp(5), dp(4), dp(5));
+                b.setMinHeight(0);
+                b.setMinimumHeight(0);
+                b.setMinWidth(0);
+                b.setMinimumWidth(0);
+                b.setOnClickListener(v -> {
+                    ShrinkEngine.PathRule prev = findRuleByPattern(path);
+                    if (prev != null) pathRules.remove(prev);
+                    if (chipModes[idx] != Integer.MIN_VALUE) {
+                        pathRules.add(new ShrinkEngine.PathRule(path, chipModes[idx]));
+                    }
+                    updatePathRulesSummary();
+                    syncChips.run();
+                });
+                chipBtns[idx] = b;
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                lp.setMargins(j > 0 ? dp(4) : 0, rowIdx > 0 ? dp(4) : 0, 0, 0);
+                chipRow.addView(b, lp);
+            }
+            card.addView(chipRow);
+        }
+        syncChips.run();
+
+        // Thumbnail preview strip (auto-loads for folders/.zip; on-demand button for .7z/.rar + 🎲 shuffle)
+        if (scan != null) {
+            card.addView(spacer(8));
+            final LinearLayout strip = new LinearLayout(this);
+            strip.setOrientation(LinearLayout.HORIZONTAL);
+            strip.setGravity(Gravity.CENTER_VERTICAL);
+
+            final LinearLayout thumbsRow = new LinearLayout(this);
+            thumbsRow.setOrientation(LinearLayout.HORIZONTAL);
+            thumbsRow.setGravity(Gravity.CENTER_VERTICAL);
+            strip.addView(thumbsRow, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+            final Button shuffleBtn = makeButton("🎲", 0xFF28344E);
+            shuffleBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            shuffleBtn.setPadding(dp(9), dp(7), dp(9), dp(7));
+            shuffleBtn.setMinHeight(0);
+            shuffleBtn.setMinimumHeight(0);
+            strip.addView(shuffleBtn);
+            card.addView(strip);
+
+            final File sevenZipBin = new File(getApplicationInfo().nativeLibraryDir, "lib7zz.so");
+            final Runnable loadThumbs = () -> {
+                thumbsRow.removeAllViews();
+                thumbsRow.addView(makeText(scan.is7zOrRar ? "Extracting 3 previews from archive…" : "Loading previews…", 11, TEXT_SUB, false));
+                thumbPool.submit(() -> {
+                    if (dialogClosed.get()) return;
+                    final List<Bitmap> bmps = ShrinkEngine.sampleFolderThumbnails(scan, path, 3, dp(80), sevenZipBin);
+                    runOnUiThread(() -> {
+                        if (dialogClosed.get()) return;
+                        thumbsRow.removeAllViews();
+                        if (bmps.isEmpty()) {
+                            thumbsRow.addView(makeText("No preview available", 11, TEXT_SUB, false));
+                            return;
+                        }
+                        int sz = dp(72);
+                        for (final Bitmap bmp : bmps) {
+                            ImageView iv = new ImageView(MainActivity.this);
+                            iv.setImageBitmap(bmp);
+                            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                            GradientDrawable bg = new GradientDrawable();
+                            bg.setColor(0xFF0E121B);
+                            bg.setCornerRadius(dp(6));
+                            iv.setBackground(bg);
+                            iv.setClipToOutline(true);
+                            iv.setOnClickListener(v -> showZoomedPreview(path, bmp));
+                            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(sz, sz);
+                            lp.setMargins(0, 0, dp(6), 0);
+                            thumbsRow.addView(iv, lp);
+                        }
+                    });
+                });
+            };
+            shuffleBtn.setOnClickListener(v -> loadThumbs.run());
+
+            if (scan.is7zOrRar) {
+                Button loadBtn = makeButton("👁 Preview 3 Random Images", 0xFF2B3D60);
+                loadBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                loadBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+                loadBtn.setMinHeight(0);
+                loadBtn.setMinimumHeight(0);
+                loadBtn.setOnClickListener(v -> loadThumbs.run());
+                thumbsRow.addView(loadBtn);
+            } else {
+                loadThumbs.run();
+            }
+        }
+
+        return card;
+    }
+
+    private void showZoomedPreview(String path, Bitmap bmp) {
+        ImageView iv = new ImageView(this);
+        iv.setImageBitmap(bmp);
+        iv.setAdjustViewBounds(true);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        iv.setPadding(dp(12), dp(12), dp(12), dp(12));
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(path)
+                .setView(iv)
+                .setPositiveButton("Close", null)
+                .show();
     }
 
     private ShrinkEngine.PathRule findRuleByPattern(String pattern) {

@@ -1,0 +1,401 @@
+# Curated RPG Maker / JRPG / Doujin / Slang JP->EN Glossary (overrides JMdict)
+# Format: japanese<TAB>english
+
+# --- RPG Maker / Dev / System terms ---
+フラグ	Flag
+スイッチ	Switch
+変数	Var
+進行度	Progress
+進行	Progress
+段階	Stage
+状態	State
+判定	Check
+分岐	Branch
+条件	Condition
+回数	Count
+数	Count
+度	Level
+率	Rate
+値	Value
+量	Amount
+時間	Time
+場所	Location
+累計	Total
+現在	Current
+最大	Max
+最小	Min
+初期	Initial
+設定	Settings
+既読	Seen
+未読	Unread
+解放	Unlocked
+解禁	Unlocked
+開放	Unlocked
+完了	Complete
+達成	Achieved
+クリア	Clear
+成功	Success
+失敗	Fail
+有効	Enabled
+無効	Disabled
+禁止	Disabled
+許可	Allowed
+自動	Auto
+手動	Manual
+一時	Temp
+汎用	General
+共通	Common
+専用	Special
+テスト	Test
+デバッグ	Debug
+チート	Cheat
+イベント	Event
+コモン	Common
+メイン	Main
+サブ	Sub
+クエスト	Quest
+ミッション	Mission
+依頼	Quest
+報酬	Reward
+経験値	EXP
+所持金	Gold
+お金	Money
+通貨	Currency
+レベル	Level
+ランク	Rank
+階級	Rank
+称号	Title
+実績	Achievement
+図鑑	Encyclopedia
+回想	Gallery
+回想部屋	Gallery Room
+シーン	Scene
+エンディング	Ending
+ルート	Route
+チャプター	Chapter
+プロローグ	Prologue
+エピローグ	Epilogue
+チュートリアル	Tutorial
+オープニング	Opening
+タイトル	Title
+メニュー	Menu
+ステータス	Status
+スキル	Skill
+特技	Skill
+魔法	Magic
+呪文	Spell
+アイテム	Item
+道具	Item
+装備	Equip
+武器	Weapon
+防具	Armor
+装飾品	Accessory
+アクセサリ	Accessory
+消費	Consumable
+大事なもの	Key Item
+貴重品	Key Item
+素材	Material
+レシピ	Recipe
+鍵	Key
+宝箱	Chest
+罠	Trap
+ショップ	Shop
+店	Shop
+宿屋	Inn
+ギルド	Guild
+教会	Church
+酒場	Tavern
+城	Castle
+村	Village
+町	Town
+街	City
+ダンジョン	Dungeon
+迷宮	Labyrinth
+森	Forest
+洞窟	Cave
+塔	Tower
+遺跡	Ruins
+神殿	Temple
+屋敷	Mansion
+自宅	Home
+部屋	Room
+寝室	Bedroom
+風呂	Bath
+温泉	Hot Spring
+トイレ	Restroom
+牢屋	Prison
+監獄	Prison
+地下	Basement
+地上	Ground
+入口	Entrance
+出口	Exit
+奥	Depths
+最奥	Deepest Area
+ボス	Boss
+中ボス	Mini-Boss
+雑魚	Mob
+敵	Enemy
+味方	Ally
+仲間	Companion
+パーティ	Party
+主人公	Protagonist
+ヒロイン	Heroine
+村長	Village Chief
+王様	King
+女王	Queen
+姫	Princess
+騎士	Knight
+兵士	Soldier
+衛兵	Guard
+冒険者	Adventurer
+商人	Merchant
+鍛冶屋	Blacksmith
+メイド	Maid
+シスター	Sister
+魔女	Witch
+魔王	Demon Lord
+勇者	Hero
+奴隷	Slave
+囚人	Prisoner
+看守	Warden
+ゴブリン	Goblin
+オーク	Orc
+スライム	Slime
+触手	Tentacle
+魔物	Monster
+モンスター	Monster
+エルフ	Elf
+獣人	Beastkin
+サキュバス	Succubus
+
+# --- Combat / Stats / Items ---
+体力	HP
+魔力	MP
+気力	Stamina
+スタミナ	Stamina
+精力	Stamina
+攻撃力	ATK
+防御力	DEF
+魔法力	MAT
+魔法防御	MDF
+敏捷性	AGI
+運	LUK
+命中	Accuracy
+回避	Evasion
+会心	Crit
+クリティカル	Crit
+回復	Heal
+回復薬	Healing Potion
+薬草	Herb
+ポーション	Potion
+エリクサー	Elixir
+毒消し	Antidote
+万能薬	Panacea
+蘇生	Revive
+復活	Revive
+毒	Poison
+麻痺	Paralysis
+睡眠	Sleep
+混乱	Confusion
+魅了	Charm
+発情	Aroused
+拘束	Restrained
+戦闘	Battle
+バトル	Battle
+敗北	Defeat
+勝利	Victory
+逃走	Escape
+降参	Surrender
+ターン	Turn
+行動	Action
+待機	Wait
+攻撃	Attack
+防御	Guard
+必殺技	Ultimate
+
+# --- Time / Weather / Days ---
+日数	Days
+経過日数	Days Passed
+曜日	Weekday
+時間帯	Time of Day
+朝	Morning
+昼	Noon
+夕方	Evening
+夜	Night
+深夜	Late Night
+天気	Weather
+晴れ	Sunny
+雨	Rain
+雪	Snow
+
+# --- Relationships / Affection / Adult & Doujin RPGM Slang ---
+好感度	Affection
+親愛度	Intimacy
+信頼度	Trust
+忠誠度	Loyalty
+従属度	Submission
+屈服度	Submission
+服従度	Obedience
+堕落度	Corruption
+悪堕ち	Corruption
+淫乱度	Lewdness
+淫乱	Lewd
+エッチ	H-Scene
+えっち	H-Scene
+Hイベント	H-Event
+Hシーン	H-Scene
+エロ	Ero
+性欲	Lust
+欲情	Arousal
+興奮	Arousal
+快感	Pleasure
+快楽	Pleasure
+感度	Sensitivity
+絶頂	Climax
+イク	Climax
+イキ	Climax
+射精	Ejaculation
+中出し	Creampie
+生中出し	Raw Creampie
+精液	Semen
+白濁	Semen
+ザーメン	Semen
+潮吹き	Squirting
+愛液	Love Juice
+処女	Virgin
+処女喪失	Lost Virginity
+非処女	Non-Virgin
+初体験	First Time
+経験人数	Partner Count
+売春	Prostitution
+援交	Compensated Dating
+調教	Training
+開発	Development
+奉仕	Service
+ご奉仕	Service
+口淫	Oral
+フェラ	Blowjob
+フェラチオ	Blowjob
+パイズリ	Titjob
+手コキ	Handjob
+足コキ	Footjob
+素股	Intercrural
+クンニ	Cunnilingus
+キス	Kiss
+ディープキス	Deep Kiss
+アナル	Anal
+尻穴	Anal
+お尻	Butt
+おっぱい	Breasts
+巨乳	Large Breasts
+爆乳	Huge Breasts
+貧乳	Flat Chest
+乳首	Nipples
+クリ	Clit
+クリトリス	Clit
+オナニー	Masturbation
+自慰	Masturbation
+痴漢	Groping
+露出	Exhibitionism
+羞恥	Shame
+羞恥心	Shame
+屈辱	Humiliation
+凌辱	Violation
+輪姦	Gangbang
+レイプ	Assault
+強姦	Assault
+夜這い	Night Visit
+催眠	Hypnosis
+洗脳	Brainwash
+媚薬	Aphrodisiac
+惚れ薬	Love Potion
+避妊	Contraception
+妊娠	Pregnancy
+妊婦	Pregnant
+ボテ	Pregnant
+ボテ腹	Pregnant Belly
+出産	Childbirth
+産卵	Egg-Laying
+苗床	Broodmother
+母乳	Breast Milk
+搾乳	Milking
+首輪	Collar
+拘束具	Restraints
+バイブ	Vibrator
+ローター	Rotor
+ディルド	Dildo
+コンドーム	Condom
+下着	Underwear
+パンツ	Panties
+ブラ	Bra
+全裸	Nude
+裸	Naked
+半裸	Half-Naked
+着替え	Change Clothes
+衣装	Outfit
+服装	Outfit
+コスプレ	Cosplay
+水着	Swimsuit
+バニー	Bunny Suit
+制服	Uniform
+巫女	Shrine Maiden
+痴女	Slut
+ビッチ	Slut
+ドM	Masochist
+ドS	Sadist
+マゾ	Masochist
+サド	Sadist
+寝取り	NTR
+寝取られ	NTR
+NTR	NTR
+浮気	Cheating
+不倫	Affair
+ハーレム	Harem
+百合	Yuri
+ふたなり	Futanari
+男の娘	Femboy
+TS	Genderbend
+性転換	Genderbend
+獣姦	Bestiality
+異種姦	Monster Sex
+触手責め	Tentacle Play
+断面図	X-Ray
+ボカシ	Mosaic
+モザイク	Mosaic
+無修正	Uncensored
+ボイス	Voice
+喘ぎ	Moan
+ピストン	Thrusting
+正常位	Missionary
+後背位	Doggy Style
+バック	Doggy Style
+騎乗位	Cowgirl
+対面座位	Lotus Position
+立ちバック	Standing Doggy
+乱交	Orgy
+3P	Threesome
+2穴	Double Penetration
+アヘ顔	Ahegao
+トロ顔	Bliss Face
+メス堕ち	Mind Break
+快楽堕ち	Pleasure Break
+肉便器	Flesh Toilet
+性奴隷	Sex Slave
+公衆便所	Public Use
+開発度	Development
+淫紋	Lewd Crest
+タトゥー	Tattoo
+ピアス	Piercing
+ボディ	Body
+口	Mouth
+胸	Chest
+尻	Butt
+膣	Vagina
+子宮	Womb
+お腹	Belly
+太もも	Thighs
+顔	Face
+髪	Hair
+目	Eyes
+手	Hands
+足	Legs

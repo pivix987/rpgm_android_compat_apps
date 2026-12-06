@@ -50,9 +50,9 @@ public class GameActivity extends Activity {
     private static final String LAUNCHER_PREFIX = "/__launcher/";
 
     private static final String JS_SUSPEND_AUDIO =
-            "if (window.WebAudio && WebAudio._context && WebAudio._context.suspend) { WebAudio._context.suspend(); }";
+            "if (window.__fpAudioSuspend) { window.__fpAudioSuspend(); } else if (window.WebAudio && WebAudio._context && WebAudio._context.suspend) { WebAudio._context.suspend(); }";
     private static final String JS_RESUME_AUDIO =
-            "if (window.WebAudio && WebAudio._context && WebAudio._context.resume && (!window.SceneManager || !SceneManager._stopped)) { WebAudio._context.resume(); }";
+            "if (window.__fpAudioResume) { window.__fpAudioResume(); } else if (window.WebAudio && WebAudio._context && WebAudio._context.resume && (!window.SceneManager || !SceneManager._stopped)) { WebAudio._context.resume(); }";
 
     private WebView web;
     private GameConfig.LibraryData library;
@@ -529,6 +529,31 @@ public class GameActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String translateJp(String text) {
+            if (text == null || text.isEmpty()) return "";
+            return JpTranslator.getInstance(getAssets()).translate(text);
+        }
+
+        @JavascriptInterface
+        public String translateJpBatch(String jsonArrayStr) {
+            if (jsonArrayStr == null || jsonArrayStr.isEmpty()) return "{}";
+            try {
+                JpTranslator tr = JpTranslator.getInstance(getAssets());
+                JSONArray arr = new JSONArray(jsonArrayStr);
+                JSONObject out = new JSONObject();
+                for (int i = 0; i < arr.length(); i++) {
+                    String s = arr.optString(i, "");
+                    if (!s.isEmpty() && !out.has(s)) {
+                        out.put(s, tr.translate(s));
+                    }
+                }
+                return out.toString();
+            } catch (Exception e) {
+                return "{}";
+            }
+        }
+
+        @JavascriptInterface
         public void reloadGame() {
             runOnUiThread(() -> {
                 if (web != null) web.reload();
@@ -613,7 +638,12 @@ public class GameActivity extends Activity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) hideSystemBars();
+        if (hasFocus) {
+            hideSystemBars();
+            if (web != null) {
+                web.evaluateJavascript(JS_RESUME_AUDIO, null);
+            }
+        }
     }
 
     @Override
@@ -631,6 +661,9 @@ public class GameActivity extends Activity {
         if (web != null) {
             web.onResume();
             web.evaluateJavascript(JS_RESUME_AUDIO, null);
+            web.postDelayed(() -> {
+                if (web != null) web.evaluateJavascript(JS_RESUME_AUDIO, null);
+            }, 250);
         }
         hideSystemBars();
     }

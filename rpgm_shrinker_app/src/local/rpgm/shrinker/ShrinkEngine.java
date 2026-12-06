@@ -100,6 +100,8 @@ public class ShrinkEngine {
     public static class Options {
         public int heroQuality = 95;
         public int bgQuality = 85;
+        public boolean compressApng = true;
+        public boolean apngPalette = true; // true = 256-color palette APNG (~50-70% smaller), false = strict lossless APNG
         public boolean compressAudio = true;
         public boolean compressVideo = true;
         public boolean joiPlayPatches = true;
@@ -455,7 +457,7 @@ public class ShrinkEngine {
                         else if (catRule.quality >= 90) ratio = 0.19;
                         else ratio = 0.15;
                     } else if (isLosslessCategory(cat)) ratio = 0.62;
-                    else if (isHeroArtCategory(cat)) ratio = opts.heroQuality >= 95 ? 0.24 : 0.18;
+                    else if (isHeroArtCategory(cat)) ratio = opts.heroQuality == PathRule.MODE_LOSSLESS ? 0.60 : (opts.heroQuality >= 95 ? 0.24 : 0.18);
                     else ratio = 0.15;
                     st.estBytes = Math.round(catOrig * ratio);
                 } else {
@@ -564,8 +566,30 @@ public class ShrinkEngine {
             throw new IOException("Could not create game output folder: " + gameOutRoot.getAbsolutePath());
         }
 
+        // Resume support: if a previous run into this output folder was cancelled with identical
+        // settings, skip files that were already atomically written to completion.
+        File resumeMeta = new File(outDir, ".shrink_resume_meta");
+        String resumeSig = computeResumeSignature(scan, opts);
+        boolean resumeMode = false;
+        if (resumeMeta.isFile()) {
+            try {
+                String prevSig = new String(readAllBytes(resumeMeta), StandardCharsets.UTF_8);
+                resumeMode = resumeSig.equals(prevSig);
+            } catch (Exception ignored) {
+            }
+        }
+        try {
+            writeAllBytes(resumeMeta, resumeSig.getBytes(StandardCharsets.UTF_8));
+        } catch (Exception ignored) {
+        }
+        final boolean canResume = resumeMode;
+        if (canResume && listener != null) {
+            listener.onLog("Resuming previous run (settings match): skipping already-completed files...");
+        }
+
         int total = activeScan.entries.size();
         AtomicInteger done = new AtomicInteger(0);
+        AtomicInteger resumedFiles = new AtomicInteger(0);
         AtomicInteger compressedImages = new AtomicInteger(0);
         AtomicLong origBytes = new AtomicLong(0);
         AtomicLong outBytes = new AtomicLong(0);
@@ -589,36 +613,46 @@ public class ShrinkEngine {
                         //noinspection ResultOfMethodCallIgnored
                         parent.mkdirs();
                     }
+                    File tmpFile = new File(parent, target.getName() + ".shrinktmp");
                     try {
-                        if (isImageCandidate(ref.relPath)) {
+                        boolean isPluginsJs = "js/plugins.js".equalsIgnoreCase(ref.relPath);
+                        if (canResume && !isPluginsJs && target.isFile() && target.length() > 0) {
+                            resumedFiles.incrementAndGet();
+                            origBytes.addAndGet(ref.size);
+                            outBytes.addAndGet(target.length());
+                        } else if (isImageCandidate(ref.relPath)) {
                             byte[] raw = readEntry(ref, zf);
                             byte[] out = tryCompressImage(raw, ref.relPath, finalScan.encryptionKey, opts);
+                            if (cancelled.get()) return;
                             if (out != null && out.length < raw.length) {
-                                writeAllBytes(target, out);
+                                writeAllBytesAtomic(target, tmpFile, out);
                                 compressedImages.incrementAndGet();
                                 origBytes.addAndGet(raw.length);
                                 outBytes.addAndGet(out.length);
                             } else {
-                                writeAllBytes(target, raw);
+                                writeAllBytesAtomic(target, tmpFile, raw);
                                 origBytes.addAndGet(raw.length);
                                 outBytes.addAndGet(raw.length);
                             }
                         } else if (opts.compressAudio && isAudioCandidate(ref.relPath) && hasFfmpeg(opts)) {
                             byte[] raw = readEntry(ref, zf);
                             byte[] out = tryCompressAudio(raw, ref.relPath, finalScan.encryptionKey, opts);
+                            if (cancelled.get()) return;
                             if (out != null && out.length < raw.length) {
-                                writeAllBytes(target, out);
+                                writeAllBytesAtomic(target, tmpFile, out);
                                 compressedImages.incrementAndGet();
                                 origBytes.addAndGet(raw.length);
                                 outBytes.addAndGet(out.length);
                             } else {
-                                writeAllBytes(target, raw);
+                                writeAllBytesAtomic(target, tmpFile, raw);
                                 origBytes.addAndGet(raw.length);
                                 outBytes.addAndGet(raw.length);
                             }
                         } else if (opts.compressVideo && isVideoCandidate(ref.relPath) && hasFfmpeg(opts)) {
-                            long inLen = copyEntry(ref, zf, target);
-                            long outLen = tryCompressVideoInPlace(target, ref.relPath, opts);
+                            long inLen = copyEntry(ref, zf, tmpFile);
+                            long outLen = tryCompressVideoInPlace(tmpFile, ref.relPath, opts);
+                            if (cancelled.get()) return;
+                            moveIntoPlace(tmpFile, target);
                             if (outLen > 0 && outLen < inLen) {
                                 compressedImages.incrementAndGet();
                                 origBytes.addAndGet(inLen);
@@ -628,7 +662,9 @@ public class ShrinkEngine {
                                 outBytes.addAndGet(inLen);
                             }
                         } else {
-                            long copied = copyEntry(ref, zf, target);
+                            long copied = copyEntry(ref, zf, tmpFile);
+                            if (cancelled.get()) return;
+                            moveIntoPlace(tmpFile, target);
                             origBytes.addAndGet(copied);
                             outBytes.addAndGet(copied);
                         }
@@ -637,6 +673,10 @@ public class ShrinkEngine {
                             listener.onLog("Warning (" + ref.relPath + "): " + t.getMessage());
                         }
                     } finally {
+                        if (tmpFile.exists()) {
+                            //noinspection ResultOfMethodCallIgnored
+                            tmpFile.delete();
+                        }
                         if (cleanupEach && ref.diskFile != null) {
                             //noinspection ResultOfMethodCallIgnored
                             ref.diskFile.delete();
@@ -661,8 +701,16 @@ public class ShrinkEngine {
             if (extractTmp != null) deleteRecursive(extractTmp);
         }
 
-        if (!cancelled.get() && opts.joiPlayPatches) {
-            applyJoiPlayPatches(gameOutRoot, assets, listener);
+        if (canResume && resumedFiles.get() > 0 && listener != null) {
+            listener.onLog("Resumed: skipped " + resumedFiles.get() + " already-completed files.");
+        }
+
+        if (!cancelled.get()) {
+            if (opts.joiPlayPatches) {
+                applyJoiPlayPatches(gameOutRoot, assets, listener);
+            }
+            //noinspection ResultOfMethodCallIgnored
+            resumeMeta.delete();
         }
 
         return new CompressResult(done.get(), compressedImages.get(), origBytes.get(), outBytes.get(), cancelled.get());
@@ -738,6 +786,87 @@ public class ShrinkEngine {
         return low.endsWith(".rpgmvp") || low.endsWith(".png_") || low.endsWith(".png");
     }
 
+    /**
+     * Returns the APNG num_plays value from the 'acTL' chunk (>= 0) if this is an animated PNG,
+     * or -1 if it is a normal static PNG.
+     */
+    private static int readApngPlayCount(byte[] png) {
+        if (png == null || png.length < 24) return -1;
+        int pos = 8; // skip 8-byte PNG signature
+        int limit = Math.min(png.length - 12, 65536);
+        while (pos <= limit) {
+            int len = ((png[pos] & 0xFF) << 24)
+                    | ((png[pos + 1] & 0xFF) << 16)
+                    | ((png[pos + 2] & 0xFF) << 8)
+                    | (png[pos + 3] & 0xFF);
+            if (len < 0) return -1;
+            int t0 = png[pos + 4] & 0xFF, t1 = png[pos + 5] & 0xFF,
+                t2 = png[pos + 6] & 0xFF, t3 = png[pos + 7] & 0xFF;
+            if (t0 == 'a' && t1 == 'c' && t2 == 'T' && t3 == 'L') {
+                if (len >= 8 && pos + 16 <= png.length) {
+                    int plays = ((png[pos + 12] & 0xFF) << 24)
+                            | ((png[pos + 13] & 0xFF) << 16)
+                            | ((png[pos + 14] & 0xFF) << 8)
+                            | (png[pos + 15] & 0xFF);
+                    return Math.max(0, plays);
+                }
+                return 0;
+            }
+            if ((t0 == 'I' && t1 == 'D' && t2 == 'A' && t3 == 'T')
+                    || (t0 == 'I' && t1 == 'E' && t2 == 'N' && t3 == 'D')) return -1;
+            long next = (long) pos + 12L + len;
+            if (next <= pos || next > png.length - 12) return -1;
+            pos = (int) next;
+        }
+        return -1;
+    }
+
+    /** Re-compress an APNG via FFmpeg while preserving frames, timing, play count, and valid APNG chunks. */
+    private static byte[] tryCompressApng(byte[] body, int numPlays, boolean usePalette,
+                                          byte[] encKey, boolean encrypted, byte[] header, Options opts) {
+        File inTmp = null;
+        File outTmp = null;
+        try {
+            inTmp = File.createTempFile("apng_in_", ".png", opts.tempDir);
+            outTmp = File.createTempFile("apng_out_", ".apng", opts.tempDir);
+            writeAllBytes(inTmp, body);
+
+            List<String> cmd = new ArrayList<>();
+            cmd.add(opts.ffmpegBin.getAbsolutePath());
+            cmd.add("-y");
+            cmd.add("-loglevel"); cmd.add("error");
+            cmd.add("-i"); cmd.add(inTmp.getAbsolutePath());
+            if (usePalette) {
+                cmd.add("-lavfi");
+                cmd.add("split[s0][s1];[s0]palettegen=reserve_transparent=on:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3");
+            }
+            cmd.add("-c:v"); cmd.add("apng");
+            cmd.add("-pred"); cmd.add("mixed");
+            cmd.add("-plays"); cmd.add(String.valueOf(numPlays));
+            cmd.add("-f"); cmd.add("apng");
+            cmd.add(outTmp.getAbsolutePath());
+
+            if (!runFfmpeg(cmd, opts) || !outTmp.isFile() || outTmp.length() == 0) return null;
+            byte[] encoded = readAllBytes(outTmp);
+            if (encoded.length >= body.length) return null;
+            if (!startsWith(encoded, PNG_MAGIC) || readApngPlayCount(encoded) < 0) return null;
+
+            if (encrypted) {
+                xorHeadInPlace(encoded, encKey);
+                byte[] wrapped = new byte[16 + encoded.length];
+                System.arraycopy(header, 0, wrapped, 0, 16);
+                System.arraycopy(encoded, 0, wrapped, 16, encoded.length);
+                return wrapped;
+            }
+            return encoded;
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (inTmp != null) inTmp.delete();
+            if (outTmp != null) outTmp.delete();
+        }
+    }
+
     private static byte[] tryCompressImage(byte[] raw, String relPath, byte[] encKey, Options opts) {
         if (raw == null || raw.length < 32) return null;
 
@@ -761,6 +890,14 @@ public class ShrinkEngine {
         }
 
         if (!startsWith(body, PNG_MAGIC)) return null;
+        // Animated PNGs (APNG, containing an 'acTL' chunk) must stay valid APNG for pixi-apng.js.
+        // Re-encode with FFmpeg's APNG encoder (lossless or 256-color palette) instead of WebP.
+        int apngPlays = readApngPlayCount(body);
+        if (apngPlays >= 0) {
+            if (!opts.compressApng || !hasFfmpeg(opts)) return null;
+            boolean usePalette = opts.apngPalette && (customRule == null || customRule.quality != PathRule.MODE_LOSSLESS);
+            return tryCompressApng(body, apngPlays, usePalette, encKey, encrypted, header, opts);
+        }
 
         // Check bounds first without decoding pixels
         BitmapFactory.Options bounds = new BitmapFactory.Options();
@@ -783,8 +920,11 @@ public class ShrinkEngine {
                 forceLossless = (customRule.quality == PathRule.MODE_LOSSLESS);
                 lossyQ = customRule.quality;
             } else {
-                forceLossless = isLosslessCategory(relPath) || Math.max(w, h) <= 256 || ((long) w * h <= 65536L);
-                lossyQ = isHeroArtCategory(relPath) ? opts.heroQuality : opts.bgQuality;
+                boolean isHero = isHeroArtCategory(relPath);
+                forceLossless = isLosslessCategory(relPath)
+                        || (isHero && opts.heroQuality == PathRule.MODE_LOSSLESS)
+                        || Math.max(w, h) <= 256 || ((long) w * h <= 65536L);
+                lossyQ = isHero ? opts.heroQuality : opts.bgQuality;
             }
 
             byte[] lossless = encodeWebP(bmp, true, 100);
@@ -1213,8 +1353,9 @@ public class ShrinkEngine {
     }
 
     /**
-     * Returns image folders found in a scanned game (up to 3 path segments deep,
-     * e.g. "img/pictures", "img/pictures/CG", "img/karryn"), sorted by total size descending.
+     * Returns top-level image folders found in a scanned game (2 path segments deep,
+     * e.g. "img/pictures", "img/parallaxes", "img/karryn"), sorted by total size descending.
+     * Overrides on a top-level folder automatically apply to all nested child folders.
      */
     public static List<FolderSummary> listImageFolders(GameScan scan) {
         Map<String, long[]> map = new LinkedHashMap<>(); // path -> [count, bytes]
@@ -1223,23 +1364,97 @@ public class ShrinkEngine {
             if (!isImageCandidate(ref.relPath)) continue;
             String[] parts = ref.relPath.split("/");
             if (parts.length < 2) continue;
-            // Add depth-2 folder (e.g. img/pictures) and depth-3 subfolder if present (e.g. img/pictures/CG)
+            // Top-level image folder (e.g. img/pictures); counts and overrides include child folders
             String d2 = parts[0] + "/" + parts[1];
             long[] st2 = map.computeIfAbsent(d2, k -> new long[2]);
             st2[0]++;
             st2[1] += ref.size;
-            if (parts.length >= 4) {
-                String d3 = parts[0] + "/" + parts[1] + "/" + parts[2];
-                long[] st3 = map.computeIfAbsent(d3, k -> new long[2]);
-                st3[0]++;
-                st3[1] += ref.size;
-            }
         }
         List<FolderSummary> out = new ArrayList<>();
         for (Map.Entry<String, long[]> e : map.entrySet()) {
             out.add(new FolderSummary(e.getKey(), (int) e.getValue()[0], e.getValue()[1]));
         }
         out.sort((a, b) -> Long.compare(b.totalBytes, a.totalBytes));
+        return out;
+    }
+
+    /**
+     * Decodes up to maxThumbs random image thumbnails from a folder (supporting extracted folders,
+     * .zip archives, AND .7z/.rar archives via lib7zz.so, plus RPGMV decryption).
+     */
+    public static List<Bitmap> sampleFolderThumbnails(GameScan scan, String folderPath, int maxThumbs, int thumbPx, File sevenZipBin) {
+        List<Bitmap> out = new ArrayList<>();
+        if (scan == null || folderPath == null || folderPath.isEmpty()) return out;
+        String prefix = folderPath.replace('\\', '/').toLowerCase(Locale.ROOT);
+        while (prefix.startsWith("/")) prefix = prefix.substring(1);
+        while (prefix.endsWith("/")) prefix = prefix.substring(0, prefix.length() - 1);
+
+        List<EntryRef> matches = new ArrayList<>();
+        for (EntryRef ref : scan.entries) {
+            if (!isImageCandidate(ref.relPath)) continue;
+            String low = ref.relPath.replace('\\', '/').toLowerCase(Locale.ROOT);
+            if (low.startsWith(prefix + "/") || low.contains("/" + prefix + "/") || low.contains(prefix)) {
+                matches.add(ref);
+            }
+        }
+        if (matches.isEmpty()) return out;
+        Collections.shuffle(matches);
+
+        ZipFile zf = null;
+        try {
+            if (scan.isZip) zf = new ZipFile(scan.inputFile);
+            int tried = 0;
+            int maxTries = scan.is7zOrRar ? maxThumbs : (maxThumbs * 3);
+            for (EntryRef ref : matches) {
+                if (out.size() >= maxThumbs || tried >= maxTries) break;
+                tried++;
+                try {
+                    byte[] raw;
+                    if (scan.is7zOrRar) {
+                        if (sevenZipBin == null || !sevenZipBin.isFile() || ref.zipEntryName == null) break;
+                        List<String> cmd = new ArrayList<>();
+                        cmd.add(sevenZipBin.getAbsolutePath());
+                        cmd.add("e");
+                        cmd.add("-so");
+                        cmd.add("-bd");
+                        cmd.add("-y");
+                        cmd.add(scan.inputFile.getAbsolutePath());
+                        cmd.add(ref.zipEntryName);
+                        raw = runProcessCapture(cmd);
+                    } else {
+                        raw = readEntry(ref, zf);
+                    }
+                    if (raw == null || raw.length < 32) continue;
+                    byte[] body = raw;
+                    if (startsWith(raw, RPGMV_MAGIC)) {
+                        if (scan.encryptionKey == null || scan.encryptionKey.length < 16) continue;
+                        body = new byte[raw.length - 16];
+                        System.arraycopy(raw, 16, body, 0, body.length);
+                        xorHeadInPlace(body, scan.encryptionKey);
+                    }
+                    BitmapFactory.Options bo = new BitmapFactory.Options();
+                    bo.inJustDecodeBounds = true;
+                    BitmapFactory.decodeByteArray(body, 0, body.length, bo);
+                    if (bo.outWidth <= 0 || bo.outHeight <= 0) continue;
+
+                    int sample = 1;
+                    int maxDim = Math.max(bo.outWidth, bo.outHeight);
+                    while (maxDim / (sample * 2) >= thumbPx) sample *= 2;
+
+                    BitmapFactory.Options dec = new BitmapFactory.Options();
+                    dec.inSampleSize = sample;
+                    dec.inPreferredConfig = Bitmap.Config.RGB_565;
+                    Bitmap bmp = BitmapFactory.decodeByteArray(body, 0, body.length, dec);
+                    if (bmp != null) out.add(bmp);
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (IOException ignored) {
+        } finally {
+            if (zf != null) {
+                try { zf.close(); } catch (IOException ignored) {}
+            }
+        }
         return out;
     }
 
@@ -1281,7 +1496,7 @@ public class ShrinkEngine {
         if (cat.equalsIgnoreCase("movies")) return opts.compressVideo ? "540p" : "copy";
         if (!low.startsWith("/img/")) return "copy";
         if (isLosslessCategory(cat)) return "lossless";
-        if (isHeroArtCategory(cat)) return "Q" + opts.heroQuality;
+        if (isHeroArtCategory(cat)) return opts.heroQuality == PathRule.MODE_LOSSLESS ? "lossless" : ("Q" + opts.heroQuality);
         return "Q" + opts.bgQuality;
     }
 
@@ -1332,6 +1547,51 @@ public class ShrinkEngine {
         try (BufferedOutputStream out = new BufferedOutputStream(new FileOutputStream(file), 32768)) {
             out.write(data);
         }
+    }
+
+    private static void writeAllBytesAtomic(File target, File tmpFile, byte[] data) throws IOException {
+        writeAllBytes(tmpFile, data);
+        moveIntoPlace(tmpFile, target);
+    }
+
+    private static void moveIntoPlace(File tmpFile, File target) throws IOException {
+        if (target.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            target.delete();
+        }
+        if (!tmpFile.renameTo(target)) {
+            try (InputStream in = new BufferedInputStream(new FileInputStream(tmpFile), 32768);
+                 BufferedOutputStream out = new BufferedOutputStream(new FileOutputStream(target), 32768)) {
+                byte[] buf = new byte[32768];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            }
+            //noinspection ResultOfMethodCallIgnored
+            tmpFile.delete();
+        }
+    }
+
+    private static String computeResumeSignature(GameScan scan, Options opts) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("v1|");
+        sb.append(scan.inputFile.getAbsolutePath()).append('|');
+        sb.append(scan.inputFile.length()).append('|');
+        sb.append(opts.heroQuality).append('|');
+        sb.append(opts.bgQuality).append('|');
+        sb.append(opts.apngPalette).append('|');
+        sb.append(opts.compressAudio).append('|');
+        sb.append(opts.compressVideo).append('|');
+        if (opts.pathRules != null && !opts.pathRules.isEmpty()) {
+            List<String> rules = new ArrayList<>();
+            for (PathRule r : opts.pathRules) {
+                if (r != null && !r.pattern.isEmpty()) {
+                    rules.add(r.pattern.toLowerCase(Locale.ROOT) + "=" + r.quality);
+                }
+            }
+            Collections.sort(rules);
+            for (String r : rules) sb.append(r).append(';');
+        }
+        return sb.toString();
     }
 
     private static String[] parseSystemJson(byte[] bytes) {

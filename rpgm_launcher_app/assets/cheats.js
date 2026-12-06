@@ -16,6 +16,7 @@
         offsetY: 0,        // -300..300
         scale: 100,        // 60..130
         hideBox: false,
+        hideQuickButtons: false,
         instantText: false
     };
     try {
@@ -36,17 +37,33 @@
         { label: 'Turbo', ms: 300 }
     ];
 
+    var MOVE_MODES = [
+        { label: '1×',    bonus: 0 },
+        { label: 'Fast',  bonus: 1 },
+        { label: 'Super', bonus: 2 },
+        { label: 'Turbo', bonus: 3 }
+    ];
+
     var state = {
         godMode: false,
         noClip: false,
         noEncounters: false,
         speed: 1,
+        moveIdx: 0,
         autoIdx: 0,
         open: false,
         activeTab: 'quick',
         itemKind: 'items',
         varKind: 'switches'
     };
+
+    var moveListeners = [];
+    function cycleMoveSpeed() {
+        state.moveIdx = (state.moveIdx + 1) % MOVE_MODES.length;
+        var m = MOVE_MODES[state.moveIdx];
+        moveListeners.forEach(function (fn) { try { fn(state.moveIdx, m); } catch (e) {} });
+        return m;
+    }
 
     var autoListeners = [];
     function notifyAuto() {
@@ -114,8 +131,107 @@
     var dialogHistory = []; // { speaker, text, time }
     var MAX_HISTORY = 150;
 
-    function cleanRpgmText(raw) {
+    //---------------------------------------------------------- Rewind (In-Memory Auto Checkpoints)
+    var rewindStack = []; // { json, label, ts }
+    var MAX_REWIND = 15;
+    var rewindDialogCount = 0;
+    var lastDialogCmdMs = 0;
+    var lastCheckpointMs = 0;
+    var lastRewindMs = 0;
+
+    function safeJsonExStringify(obj) {
+        if (!window.JsonEx || !JsonEx.stringify) return null;
+        // MV 1.6.x JsonEx._encode mutates live arrays in place into {"@c":id,"@a":[...]} and
+        // only restores them after _encode finishes. If _encode throws (e.g. "Object too deep"
+        // during a plugin cutscene), MV leaves live arrays like $gameScreen._flashColor corrupted!
+        // Always restore circular/array wrappers and clean metadata in finally.
+        if (typeof JsonEx._encode === 'function' && typeof JsonEx._cleanMetadata === 'function'
+                && typeof JsonEx._restoreCircularReference === 'function') {
+            var circular = [];
+            JsonEx._id = 1;
+            try {
+                return JSON.stringify(JsonEx._encode(obj, circular, 0));
+            } catch (e) {
+                return null;
+            } finally {
+                try { JsonEx._restoreCircularReference(circular); } catch (e2) {}
+                try { JsonEx._cleanMetadata(obj); } catch (e3) {}
+            }
+        }
+        try {
+            return JsonEx.stringify(obj);
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function captureRewindCheckpoint(label) {
+        try {
+            var now = Date.now();
+            if (now - lastRewindMs < 1200) return;
+            if (!window.SceneManager || !SceneManager._scene || !window.Scene_Map || !(SceneManager._scene instanceof Scene_Map)) return;
+            if (!window.DataManager || !DataManager.makeSaveContents || !window.JsonEx || !JsonEx.stringify) return;
+            if (!window.$gameSystem || !window.$gameMap || !window.$gamePlayer) return;
+            if (now - lastCheckpointMs < 350 && rewindStack.length > 0 && rewindStack[rewindStack.length - 1].label === label) return;
+            var json = safeJsonExStringify(DataManager.makeSaveContents());
+            if (!json) return;
+            rewindStack.push({ json: json, label: label || 'Dialog', ts: now });
+            if (rewindStack.length > MAX_REWIND) rewindStack.shift();
+            lastCheckpointMs = now;
+        } catch (e) {}
+    }
+
+    function rewindStep() {
+        if (!rewindStack.length) {
+            if (window.FastPlayOverlay && FastPlayOverlay.toast) FastPlayOverlay.toast('No rewind checkpoints yet');
+            if (window.SoundManager && SoundManager.playBuzzer) SoundManager.playBuzzer();
+            return false;
+        }
+        if (!window.DataManager || !DataManager.extractSaveContents || !window.JsonEx || !JsonEx.parse) return false;
+        var cp = rewindStack.pop();
+        // If the top checkpoint was just taken (< 1.5s ago) and an earlier one exists, step back past it
+        if (rewindStack.length > 0 && (Date.now() - cp.ts) < 1500) {
+            cp = rewindStack.pop();
+        }
+        try {
+            lastRewindMs = Date.now();
+            rewindDialogCount = 0;
+            var contents = JsonEx.parse(cp.json);
+            DataManager.extractSaveContents(contents);
+            if (window.$gameSystem && $gameSystem.onAfterLoad) $gameSystem.onAfterLoad();
+            if (window.$gamePlayer && window.$gameMap) {
+                $gamePlayer.reserveTransfer($gameMap.mapId(), $gamePlayer.x, $gamePlayer.y);
+                if ($gamePlayer.requestMapReload) $gamePlayer.requestMapReload();
+            }
+            if (window.SceneManager && window.Scene_Map) SceneManager.goto(Scene_Map);
+            if (window.SoundManager && SoundManager.playLoad) SoundManager.playLoad();
+            if (window.FastPlayOverlay && FastPlayOverlay.toast) {
+                FastPlayOverlay.toast('⏪ Rewound to ' + cp.label + ' (' + rewindStack.length + ' left)');
+            }
+            return true;
+        } catch (e) {
+            if (window.FastPlayOverlay && FastPlayOverlay.toast) FastPlayOverlay.toast('Rewind failed');
+            return false;
+        }
+    }
+
+    function localizeRpgmText(raw) {
         var s = String(raw || '');
+        try {
+            if (window.DKTools && DKTools.Localization && typeof DKTools.Localization.getText === 'function') {
+                s = String(DKTools.Localization.getText(s));
+            }
+        } catch (e) {}
+        try {
+            if (window.Iavra && Iavra.Localization && typeof Iavra.Localization.localize === 'function') {
+                s = String(Iavra.Localization.localize(s));
+            }
+        } catch (e) {}
+        return s;
+    }
+
+    function cleanRpgmText(raw) {
+        var s = localizeRpgmText(raw);
         // Resolve \V[n] and \N[n] if game data is available
         s = s.replace(/\\V\[(\d+)\]/gi, function (_, id) {
             try { return window.$gameVariables ? String($gameVariables.value(Number(id))) : ''; } catch (e) { return ''; }
@@ -123,17 +239,23 @@
         s = s.replace(/\\N\[(\d+)\]/gi, function (_, id) {
             try {
                 var a = window.$gameActors && $gameActors.actor(Number(id));
-                return a ? a.name() : '';
+                return a ? localizeRpgmText(a.name()) : '';
             } catch (e) { return ''; }
         });
-        // Strip standard RPG Maker & Yanfly escape codes
+        // Strip Yanfly name box tags (\n<...>, \nc<...>, \nr<...>) and standard RPG Maker escape codes
+        s = s.replace(/\\n[clr]?<[^>]*>/gi, '');
         s = s.replace(/\\[A-Za-z]+\[[^\]]*\]/g, '');
         s = s.replace(/\\[\.\|\!\^\>\<\{\}\$\\]/g, '');
         return s.replace(/\s+/g, ' ').trim();
     }
 
     function pushHistory(speaker, text) {
-        var clean = cleanRpgmText(text);
+        var localized = localizeRpgmText(text);
+        if (!speaker) {
+            var nameMatch = /\\n[clr]?<([^>]*)>/i.exec(localized);
+            if (nameMatch) speaker = nameMatch[1];
+        }
+        var clean = cleanRpgmText(localized);
         if (!clean) return;
         var sp = cleanRpgmText(speaker);
         var now = new Date();
@@ -182,23 +304,57 @@
 
     //---------------------------------------------------------- Engine Hooks
     var hooksInstalled = false;
+    var bootHooked = false;
+    function scheduleEngineHooks() {
+        if (hooksInstalled) return;
+        if (window.SceneManager && SceneManager._scene && !(window.Scene_Boot && SceneManager._scene instanceof Scene_Boot)) {
+            installEngineHooks();
+            return;
+        }
+        if (bootHooked) return;
+        if (typeof Scene_Boot === 'undefined' || !Scene_Boot.prototype || !Scene_Boot.prototype.start) return;
+        bootHooked = true;
+        var origBootStart = Scene_Boot.prototype.start;
+        Scene_Boot.prototype.start = function () {
+            installEngineHooks();
+            return origBootStart.apply(this, arguments);
+        };
+    }
+
     function installEngineHooks() {
         if (hooksInstalled) return;
         if (typeof SceneManager === 'undefined') return;
         hooksInstalled = true;
 
-        // Speed multiplier hook (runs extra SceneManager.updateScene ticks)
+        // Context-aware speed multiplier hook:
+        // Full speed during free map movement, half effectiveness (1 + (speed-1)*0.5)
+        // during battles, cutscenes, menus, and animations so UI/sprites stay smooth.
         var speedAccum = 0;
+        function effectiveSpeed() {
+            if (state.speed <= 1 || state.open) return 1;
+            var sc = window.SceneManager && SceneManager._scene;
+            var isFreeMapWalk = !!(window.Scene_Map && (sc instanceof Scene_Map)
+                && window.$gameMap && !$gameMap.isEventRunning()
+                && !(sc._messageWindow && sc._messageWindow.isOpen && sc._messageWindow.isOpen()));
+            return isFreeMapWalk ? state.speed : (1 + (state.speed - 1) * 0.5);
+        }
         if (SceneManager.updateScene) {
             var origUpdateScene = SceneManager.updateScene;
             SceneManager.updateScene = function () {
-                if (state.speed <= 1 || state.open) {
+                var eff = effectiveSpeed();
+                if (eff <= 1) {
+                    speedAccum = 0;
                     return origUpdateScene.apply(this, arguments);
                 }
-                speedAccum += state.speed;
+                speedAccum += eff;
                 var steps = Math.min(6, Math.floor(speedAccum));
                 speedAccum -= steps;
                 for (var i = 0; i < Math.max(1, steps); i++) {
+                    // Advance Input/TouchInput between extra speed ticks so Input.isTriggered()
+                    // never fires multiple times for a single D-Pad/button press at 2x-5x speed!
+                    if (i > 0 && SceneManager.updateInputData) {
+                        SceneManager.updateInputData();
+                    }
                     origUpdateScene.apply(this, arguments);
                 }
             };
@@ -247,6 +403,14 @@
                     return origCanEnc.apply(this, arguments);
                 };
             }
+            var origMoveSpeed = Game_Player.prototype.realMoveSpeed;
+            if (origMoveSpeed) {
+                Game_Player.prototype.realMoveSpeed = function () {
+                    var base = origMoveSpeed.apply(this, arguments);
+                    var bonus = MOVE_MODES[state.moveIdx] ? MOVE_MODES[state.moveIdx].bonus : 0;
+                    return base + bonus;
+                };
+            }
         }
 
         // Textbox styling, positioning, scaling, hiding & instant text (MV & MZ)
@@ -264,6 +428,51 @@
                     this._fpBaseX = this.x;
                     this._fpBaseY = this.y;
                     applyTextboxStyle(this);
+                };
+            }
+        }
+        if (typeof Sprite_Button !== 'undefined' && Sprite_Button.prototype && Sprite_Button.prototype.processTouch) {
+            var origBtnTouch = Sprite_Button.prototype.processTouch;
+            Sprite_Button.prototype.processTouch = function () {
+                if (tbCfg.hideQuickButtons && this.parent && window.Window_Message && this.parent instanceof Window_Message) {
+                    this.visible = false;
+                    this._touching = false;
+                    return;
+                }
+                return origBtnTouch.apply(this, arguments);
+            };
+        }
+
+        // Auto-rewind checkpoints: start of dialogue, every 10 dialogue boxes, and before every choice
+        if (typeof Game_Interpreter !== 'undefined' && Game_Interpreter.prototype) {
+            var origCmd101 = Game_Interpreter.prototype.command101;
+            if (origCmd101) {
+                Game_Interpreter.prototype.command101 = function () {
+                    try {
+                        if (window.$gameMap && this === $gameMap._interpreter) {
+                            var now = Date.now();
+                            if (now - lastDialogCmdMs > 8000) rewindDialogCount = 0;
+                            if (rewindDialogCount === 0) {
+                                captureRewindCheckpoint('Dialog Start');
+                            } else if (rewindDialogCount % 10 === 0) {
+                                captureRewindCheckpoint('Dialog #' + rewindDialogCount);
+                            }
+                            rewindDialogCount++;
+                            lastDialogCmdMs = now;
+                        }
+                    } catch (e) {}
+                    return origCmd101.apply(this, arguments);
+                };
+            }
+            var origCmd102 = Game_Interpreter.prototype.command102;
+            if (origCmd102) {
+                Game_Interpreter.prototype.command102 = function () {
+                    try {
+                        if (window.$gameMap && this === $gameMap._interpreter) {
+                            captureRewindCheckpoint('Before Choice');
+                        }
+                    } catch (e) {}
+                    return origCmd102.apply(this, arguments);
                 };
             }
         }
@@ -310,24 +519,90 @@
             mw.scale.x = sc;
             mw.scale.y = sc;
         }
+        // Generically collect custom message background / frame sprites on Window_Message
+        // and the active scene (works across custom VN/skin plugins without hardcoding names).
+        var scObj = window.SceneManager && SceneManager._scene;
+        var customBgSprites = [];
+        function addBgSprite(s) {
+            if (!s || typeof s !== 'object' || typeof s.opacity !== 'number') return;
+            if (window.Window && s instanceof Window) return;
+            if (customBgSprites.indexOf(s) < 0) customBgSprites.push(s);
+        }
+        addBgSprite(mw._dimmerSprite);
+        var mwKeys = Object.keys(mw);
+        for (var ki = 0; ki < mwKeys.length; ki++) {
+            var mk = mwKeys[ki];
+            if (/^_window/i.test(mk) || /face|content|arrow|pause|cursor/i.test(mk)) continue;
+            if (/(background|backframe|name.*frame|msgbg|messagebg|backsprite|layout)$/i.test(mk)) {
+                addBgSprite(mw[mk]);
+            }
+        }
+        if (scObj) {
+            var scKeys = Object.keys(scObj);
+            for (var ski = 0; ski < scKeys.length; ski++) {
+                var sk = scKeys[ski];
+                if (/(messagebackground|msgbg|messagebg)/i.test(sk)) addBgSprite(scObj[sk]);
+            }
+        }
+
+        // Collect speaker name box windows (YEP_MessageCore, VisuMZ, MZ default, DarkPlasma, MPP)
+        var nameWins = [];
+        [mw._nameBoxWindow, mw._nameWindow, scObj && scObj._nameBoxWindow].forEach(function (nw) {
+            if (nw && nameWins.indexOf(nw) < 0) nameWins.push(nw);
+        });
+
         if (tbCfg.hideBox) {
             mw.visible = false;
-            if (mw._nameBoxWindow) mw._nameBoxWindow.visible = false;
-            if (mw._nameWindow) mw._nameWindow.visible = false;
+            mw._fpHiddenByHideBox = true;
+            for (var ni = 0; ni < nameWins.length; ni++) nameWins[ni].visible = false;
+            for (var hi = 0; hi < customBgSprites.length; hi++) {
+                customBgSprites[hi].visible = false;
+                customBgSprites[hi]._fpHiddenByHideBox = true;
+            }
             return;
         }
-        if (mw.isOpen && mw.isOpen()) mw.visible = true;
-        var bgAlpha = Math.round(255 * Math.max(0, Math.min(100, tbCfg.bgOpacity)) / 100);
-        if (tbCfg.bgOpacity < 100) {
-            mw.opacity = bgAlpha;
-            mw.backOpacity = Math.round(192 * tbCfg.bgOpacity / 100);
-            if (mw._dimmerSprite) mw._dimmerSprite.opacity = bgAlpha;
-        } else if (mw._fpHadCustomBg) {
-            mw.opacity = 255;
-            mw.backOpacity = 192;
-            if (mw._dimmerSprite) mw._dimmerSprite.opacity = 255;
+        if (mw._fpHiddenByHideBox) {
+            mw._fpHiddenByHideBox = false;
+            if (mw.isOpen && mw.isOpen()) mw.visible = true;
+            for (var hj = 0; hj < customBgSprites.length; hj++) {
+                if (customBgSprites[hj]._fpHiddenByHideBox) {
+                    customBgSprites[hj].visible = true;
+                    customBgSprites[hj]._fpHiddenByHideBox = false;
+                }
+            }
         }
-        mw._fpHadCustomBg = tbCfg.bgOpacity < 100;
+        if (mw.isOpen && mw.isOpen()) mw.visible = true;
+
+        var bgAlpha = Math.round(255 * Math.max(0, Math.min(100, tbCfg.bgOpacity)) / 100);
+        function applyWinBgOpacity(w) {
+            if (tbCfg.bgOpacity < 100) {
+                if (!w._fpHadCustomBg) {
+                    w._fpOrigOpacity = w.opacity;
+                    w._fpOrigBackOpacity = w.backOpacity;
+                }
+                var baseOp = (w._fpOrigOpacity !== undefined) ? w._fpOrigOpacity : 255;
+                var baseBack = (w._fpOrigBackOpacity !== undefined) ? w._fpOrigBackOpacity : 192;
+                w.opacity = Math.min(baseOp, bgAlpha);
+                if (typeof w.backOpacity === 'number') w.backOpacity = Math.round(baseBack * tbCfg.bgOpacity / 100);
+            } else if (w._fpHadCustomBg) {
+                w.opacity = (w._fpOrigOpacity !== undefined) ? w._fpOrigOpacity : 255;
+                if (typeof w.backOpacity === 'number') w.backOpacity = (w._fpOrigBackOpacity !== undefined) ? w._fpOrigBackOpacity : 192;
+            }
+            w._fpHadCustomBg = tbCfg.bgOpacity < 100;
+        }
+        var hadCustomBgBefore = !!mw._fpHadCustomBg;
+        applyWinBgOpacity(mw);
+        for (var nj = 0; nj < nameWins.length; nj++) applyWinBgOpacity(nameWins[nj]);
+
+        if (tbCfg.bgOpacity < 100) {
+            for (var si = 0; si < customBgSprites.length; si++) {
+                customBgSprites[si].opacity = Math.min(customBgSprites[si].opacity, bgAlpha);
+            }
+        } else if (hadCustomBgBefore) {
+            for (var sj = 0; sj < customBgSprites.length; sj++) {
+                customBgSprites[sj].opacity = 255;
+            }
+        }
 
         var txtAlpha = Math.round(255 * Math.max(25, Math.min(100, tbCfg.textOpacity)) / 100);
         if (tbCfg.textOpacity < 100) {
@@ -336,8 +611,62 @@
             mw.contentsOpacity = 255;
         }
         mw._fpHadCustomTxt = tbCfg.textOpacity < 100;
+
+        // Generically hide/disable interactive quick-menu button sprites attached to Window_Message
+        // or scene button containers (works across VN/message button plugins without hardcoding).
+        function patchQuickBtn(btn) {
+            if (!btn || typeof btn !== 'object') return;
+            if (typeof btn.updateHover === 'function' && !btn._fpHoverPatched) {
+                btn._fpHoverPatched = true;
+                var origHover = btn.updateHover;
+                btn.updateHover = function () {
+                    if (tbCfg.hideQuickButtons) {
+                        this.visible = false;
+                        this._hovered = false;
+                        return;
+                    }
+                    return origHover.apply(this, arguments);
+                };
+            }
+            if (tbCfg.hideQuickButtons) {
+                btn.visible = false;
+                btn._touching = false;
+                btn._hovered = false;
+                btn._fpHiddenQuickBtn = true;
+            } else if (btn._fpHiddenQuickBtn) {
+                btn.visible = true;
+                btn._fpHiddenQuickBtn = false;
+            }
+        }
+        if (mw.children) {
+            for (var ci = 0; ci < mw.children.length; ci++) {
+                var ch = mw.children[ci];
+                if (!ch) continue;
+                var isQuickBtn = (typeof Sprite_Button !== 'undefined' && ch instanceof Sprite_Button)
+                    || typeof ch.updateHover === 'function'
+                    || typeof ch.callActivationMethod === 'function';
+                if (isQuickBtn) patchQuickBtn(ch);
+            }
+        }
+        var btnContainers = [
+            mw._messageButtons, mw._msgButtons, mw._vnButtons, mw._buttonContainer,
+            scObj && scObj._messageButtons, scObj && scObj._msgButtons, scObj && scObj._vnButtons
+        ];
+        for (var qi = 0; qi < btnContainers.length; qi++) {
+            var bc = btnContainers[qi];
+            if (!bc) continue;
+            if (Array.isArray(bc)) {
+                for (var qj = 0; qj < bc.length; qj++) patchQuickBtn(bc[qj]);
+            } else if (typeof bc === 'object') {
+                if (tbCfg.hideQuickButtons) {
+                    bc.visible = false; bc._fpHiddenQuickBtn = true;
+                } else if (bc._fpHiddenQuickBtn) {
+                    bc.visible = true; bc._fpHiddenQuickBtn = false;
+                }
+            }
+        }
     }
-    setInterval(installEngineHooks, 400);
+    setInterval(scheduleEngineHooks, 150);
 
     //---------------------------------------------------------- Cheat Actions
     function recoverParty() {
@@ -364,6 +693,209 @@
         if (window.BattleManager && BattleManager.processAbort) BattleManager.processAbort();
     }
 
+    //---------------------------------------------------------- Quick Save / Quick Load (MV & MZ)
+    function quickSaveSlot() {
+        try {
+            if (window.DataManager && DataManager.maxSavefiles) {
+                return Math.max(1, DataManager.maxSavefiles());
+            }
+        } catch (e) {}
+        return 20;
+    }
+
+    function quickSave() {
+        if (!window.DataManager || !window.$gameSystem || !window.$gameParty) {
+            if (window.FastPlayOverlay && FastPlayOverlay.toast) FastPlayOverlay.toast('Load a game first');
+            return false;
+        }
+        var slot = quickSaveSlot();
+        try {
+            if ($gameSystem.onBeforeSave) $gameSystem.onBeforeSave();
+            var res = DataManager.saveGame(slot);
+            var onOk = function () {
+                if (window.SoundManager && SoundManager.playSave) SoundManager.playSave();
+                if (window.FastPlayOverlay && FastPlayOverlay.toast) FastPlayOverlay.toast('Quick Saved (Slot ' + slot + ')');
+            };
+            var onFail = function () {
+                if (window.SoundManager && SoundManager.playBuzzer) SoundManager.playBuzzer();
+                if (window.FastPlayOverlay && FastPlayOverlay.toast) FastPlayOverlay.toast('Quick Save failed');
+            };
+            if (res && typeof res.then === 'function') {
+                res.then(onOk, onFail);
+            } else if (res) {
+                if (window.StorageManager && StorageManager.cleanBackup) StorageManager.cleanBackup(slot);
+                onOk();
+            } else {
+                onFail();
+            }
+            return true;
+        } catch (e) {
+            if (window.FastPlayOverlay && FastPlayOverlay.toast) FastPlayOverlay.toast('Quick Save error: ' + e.message);
+            return false;
+        }
+    }
+
+    function quickLoad() {
+        if (!window.DataManager) return false;
+        var slot = quickSaveSlot();
+        var exists = false;
+        try {
+            if (DataManager.savefileExists) exists = !!DataManager.savefileExists(slot);
+            else if (window.StorageManager && StorageManager.exists) exists = !!StorageManager.exists(slot);
+        } catch (e) {}
+        if (!exists) {
+            if (window.FastPlayOverlay && FastPlayOverlay.toast) FastPlayOverlay.toast('No Quick Save in Slot ' + slot);
+            return false;
+        }
+        try {
+            var res = DataManager.loadGame(slot);
+            var finishLoad = function () {
+                if (window.SoundManager && SoundManager.playLoad) SoundManager.playLoad();
+                if (window.$gameSystem && $gameSystem.onAfterLoad) $gameSystem.onAfterLoad();
+                if (window.$gamePlayer && window.$gameMap) {
+                    $gamePlayer.reserveTransfer($gameMap.mapId(), $gamePlayer.x, $gamePlayer.y);
+                    if ($gamePlayer.requestMapReload) $gamePlayer.requestMapReload();
+                }
+                if (window.SceneManager && window.Scene_Map) SceneManager.goto(Scene_Map);
+                if (window.FastPlayOverlay && FastPlayOverlay.toast) FastPlayOverlay.toast('Quick Loaded (Slot ' + slot + ')');
+            };
+            var failLoad = function () {
+                if (window.SoundManager && SoundManager.playBuzzer) SoundManager.playBuzzer();
+                if (window.FastPlayOverlay && FastPlayOverlay.toast) FastPlayOverlay.toast('Quick Load failed');
+            };
+            if (res && typeof res.then === 'function') {
+                res.then(finishLoad, failLoad);
+            } else if (res) {
+                finishLoad();
+            } else {
+                failLoad();
+            }
+            return true;
+        } catch (e) {
+            if (window.FastPlayOverlay && FastPlayOverlay.toast) FastPlayOverlay.toast('Quick Load error: ' + e.message);
+            return false;
+        }
+    }
+
+    //---------------------------------------------------------- Pinning, Watch HUD & Snapshot Diff
+    var PIN_KEY = 'fp_pins_' + (cfg.gameId || 'default');
+    var pinCfg = { switches: [], variables: [], hudOn: false };
+    try {
+        var savedPins = JSON.parse(localStorage.getItem(PIN_KEY) || 'null');
+        if (savedPins && typeof savedPins === 'object') {
+            if (Array.isArray(savedPins.switches)) pinCfg.switches = savedPins.switches;
+            if (Array.isArray(savedPins.variables)) pinCfg.variables = savedPins.variables;
+            pinCfg.hudOn = !!savedPins.hudOn;
+        }
+    } catch (e) {}
+    function savePins() {
+        try { localStorage.setItem(PIN_KEY, JSON.stringify(pinCfg)); } catch (e) {}
+        updateWatchHud();
+    }
+    function isPinned(kind, id) {
+        return pinCfg[kind].indexOf(id) >= 0;
+    }
+    function togglePin(kind, id) {
+        var arr = pinCfg[kind];
+        var idx = arr.indexOf(id);
+        if (idx >= 0) arr.splice(idx, 1);
+        else arr.push(id);
+        savePins();
+    }
+
+    var varSnapshot = null; // { switches: {}, variables: {}, time: '' }
+    function takeVarSnapshot() {
+        if (!window.$gameSwitches || !window.$gameVariables || !window.$dataSystem) return false;
+        var sw = {}, va = {};
+        var swLen = ($dataSystem.switches && $dataSystem.switches.length) || 0;
+        var vaLen = ($dataSystem.variables && $dataSystem.variables.length) || 0;
+        for (var i = 1; i < swLen; i++) sw[i] = !!$gameSwitches.value(i);
+        for (var j = 1; j < vaLen; j++) va[j] = $gameVariables.value(j);
+        var now = new Date();
+        var ts = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0') + ':' + String(now.getSeconds()).padStart(2, '0');
+        varSnapshot = { switches: sw, variables: va, time: ts };
+        if (window.FastPlayOverlay && FastPlayOverlay.toast) FastPlayOverlay.toast('Snapshot saved (' + ts + ')');
+        return true;
+    }
+
+    function computeVarDiff() {
+        if (!varSnapshot || !window.$gameSwitches || !window.$gameVariables || !window.$dataSystem) return [];
+        var diffs = [];
+        var swNames = $dataSystem.switches || [];
+        var vaNames = $dataSystem.variables || [];
+        for (var i = 1; i < swNames.length; i++) {
+            var cur = !!$gameSwitches.value(i);
+            var prev = !!varSnapshot.switches[i];
+            if (cur !== prev) {
+                diffs.push({ kind: 'switches', id: i, label: swNames[i] || '', prev: prev ? 'ON' : 'OFF', cur: cur ? 'ON' : 'OFF' });
+            }
+        }
+        for (var j = 1; j < vaNames.length; j++) {
+            var vCur = $gameVariables.value(j);
+            var vPrev = varSnapshot.variables[j];
+            if (vCur !== vPrev) {
+                diffs.push({ kind: 'variables', id: j, label: vaNames[j] || '', prev: String(vPrev), cur: String(vCur) });
+            }
+        }
+        return diffs;
+    }
+
+    var watchHudEl = null;
+    function updateWatchHud() {
+        var totalPins = pinCfg.switches.length + pinCfg.variables.length;
+        if (!pinCfg.hudOn || totalPins === 0 || !window.$gameSwitches || !window.$gameVariables) {
+            if (watchHudEl) watchHudEl.style.display = 'none';
+            return;
+        }
+        if (!watchHudEl && document.body) {
+            watchHudEl = document.createElement('div');
+            watchHudEl.id = 'fp-watch-hud';
+            watchHudEl.style.cssText = 'position:fixed;top:8px;left:8px;z-index:2147483632;pointer-events:none;'
+                + 'background:rgba(12,16,26,0.72);border:1px solid rgba(90,125,185,0.45);border-radius:8px;'
+                + 'padding:5px 8px;color:#e6eefc;font:600 11px/1.4 sans-serif;max-width:44vw;';
+            document.body.appendChild(watchHudEl);
+        }
+        if (!watchHudEl) return;
+        var lines = [];
+        var swNames = (window.$dataSystem && $dataSystem.switches) || [];
+        var vaNames = (window.$dataSystem && $dataSystem.variables) || [];
+        pinCfg.variables.forEach(function (id) {
+            var raw = vaNames[id] || ('V#' + id);
+            lines.push(trJp(raw) + ': ' + $gameVariables.value(id));
+        });
+        pinCfg.switches.forEach(function (id) {
+            var raw = swNames[id] || ('S#' + id);
+            lines.push(trJp(raw) + ': ' + ($gameSwitches.value(id) ? 'ON' : 'OFF'));
+        });
+        watchHudEl.textContent = lines.join('\n');
+        watchHudEl.style.whiteSpace = 'pre-wrap';
+        watchHudEl.style.display = 'block';
+    }
+    setInterval(updateWatchHud, 600);
+
+    function endBattleTurn() {
+        if (!window.SceneManager || !window.Scene_Battle || !(SceneManager._scene instanceof Scene_Battle)) return;
+        if (!window.BattleManager || BattleManager._phase === 'battleEnd') return;
+        var sc = SceneManager._scene;
+        if (sc._actorCommandWindow) { sc._actorCommandWindow.deactivate(); sc._actorCommandWindow.close(); }
+        if (sc._partyCommandWindow) { sc._partyCommandWindow.deactivate(); sc._partyCommandWindow.close(); }
+        if (sc._skillWindow) sc._skillWindow.hide();
+        if (sc._itemWindow) sc._itemWindow.hide();
+        if (sc._enemyWindow) sc._enemyWindow.hide();
+        if (sc._actorWindow) sc._actorWindow.hide();
+        if (window.$gameParty && $gameParty.battleMembers) {
+            $gameParty.battleMembers().forEach(function (a) {
+                if (a && a.clearActions) a.clearActions();
+            });
+        }
+        if (BattleManager.isInputting && BattleManager.isInputting() && BattleManager.startTurn) {
+            BattleManager.startTurn();
+        } else if (BattleManager.selectNextCommand) {
+            BattleManager.selectNextCommand();
+        }
+        if (window.FastPlayOverlay && FastPlayOverlay.toast) FastPlayOverlay.toast('Turn ended');
+    }
+
     //---------------------------------------------------------- Modal UI
     var modalBg = null;
     var bodyEl = null;
@@ -383,10 +915,14 @@
             + 'background:#1b2336;border-bottom:1px solid #2e3e5e;}'
             + '#fp-cheat-hdr h3{margin:0;font-size:15px;color:#fff;}'
             + '#fp-cheat-close{background:#a83240;color:#fff;border:none;border-radius:8px;padding:5px 12px;font-weight:700;font-size:13px;}'
-            + '#fp-cheat-tabs{display:flex;gap:4px;padding:6px 10px;background:#111622;border-bottom:1px solid #26334d;overflow-x:auto;}'
-            + '#fp-cheat-tabs button{background:#1e273b;color:#9eb2d4;border:1px solid #2e3f61;border-radius:8px;'
-            + 'padding:6px 11px;font:600 12px sans-serif;white-space:nowrap;}'
+            + '#fp-cheat-tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;padding:6px 8px;background:#111622;border-bottom:1px solid #26334d;}'
+            + '#fp-cheat-tabs button{background:#1e273b;color:#9eb2d4;border:1px solid #2e3f61;border-radius:7px;'
+            + 'padding:5px 4px;font:600 11px sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}'
             + '#fp-cheat-tabs button.on{background:#3474bd;color:#fff;border-color:#5ba5f5;}'
+            + '.fpc-card{background:#1a2235;border:1px solid #2b3a59;border-radius:9px;padding:8px 9px;margin-bottom:8px;}'
+            + '.fpc-card-hdr{display:flex;justify-content:space-between;align-items:center;font-weight:700;font-size:12.5px;margin-bottom:5px;color:#fff;}'
+            + '.fpc-stat-row{display:flex;align-items:center;gap:4px;margin-top:4px;flex-wrap:wrap;}'
+            + '.fpc-stat-lbl{min-width:96px;font-size:11.5px;color:#b8c8e6;}'
             + '#fp-cheat-body{flex:1;overflow-y:auto;padding:12px;font-size:13px;}'
             + '.fpc-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:8px;}'
             + '.fpc-btn{background:#222d45;color:#eef2fa;border:1px solid #3a4e75;border-radius:9px;'
@@ -398,6 +934,83 @@
             + '.fpc-in{background:#0d111b;color:#fff;border:1px solid #35476b;border-radius:7px;padding:6px 9px;font-size:13px;}'
             + '.fpc-mini{background:#263452;color:#fff;border:1px solid #3e5585;border-radius:6px;padding:4px 8px;font:600 11px sans-serif;}';
         document.head.appendChild(st);
+    }
+
+    var JP_PREF_KEY = 'fp_jpen_' + (cfg.gameId || 'default');
+    var jpEnabled = !!cfg.translateJpCheats;
+    try {
+        var savedJp = localStorage.getItem(JP_PREF_KEY);
+        if (savedJp !== null) jpEnabled = (savedJp === '1');
+    } catch (e) {}
+    var jpCache = {};
+    var JP_REGEX = /[\u3040-\u30ff\u4e00-\u9fff\u3400-\u4dbf]/;
+    var jpToggleBtn = null;
+
+    function hasJp(s) {
+        return !!(s && JP_REGEX.test(s));
+    }
+
+    function warmJpBatch(list) {
+        if (!jpEnabled || !window.LauncherBridge || !LauncherBridge.translateJpBatch) return;
+        var missing = [];
+        for (var i = 0; i < list.length; i++) {
+            var s = list[i];
+            if (s && hasJp(s) && jpCache[s] === undefined) {
+                missing.push(s);
+                jpCache[s] = s; // reserve to dedupe
+            }
+        }
+        if (!missing.length) return;
+        try {
+            // Translate in chunks of 400 so huge variable lists stay snappy
+            for (var c = 0; c < missing.length; c += 400) {
+                var slice = missing.slice(c, c + 400);
+                var raw = LauncherBridge.translateJpBatch(JSON.stringify(slice));
+                var map = JSON.parse(raw || '{}');
+                for (var k in map) jpCache[k] = map[k];
+            }
+        } catch (e) {}
+    }
+
+    function trJp(s) {
+        if (!jpEnabled || !s || !hasJp(s)) return s || '';
+        if (jpCache[s] !== undefined) return jpCache[s];
+        if (window.LauncherBridge && LauncherBridge.translateJp) {
+            try {
+                var en = LauncherBridge.translateJp(s);
+                jpCache[s] = en || s;
+                return jpCache[s];
+            } catch (e) {}
+        }
+        return s;
+    }
+
+    function setDualLabel(el, prefix, raw, suffix) {
+        var en = trJp(raw);
+        if (jpEnabled && hasJp(raw) && en && en !== raw) {
+            el.innerHTML = '';
+            var main = document.createElement('div');
+            main.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+            main.textContent = (prefix || '') + en + (suffix || '');
+            var sub = document.createElement('div');
+            sub.style.cssText = 'font-size:10.5px;color:#7e93b8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+            sub.textContent = raw;
+            el.appendChild(main);
+            el.appendChild(sub);
+        } else {
+            el.textContent = (prefix || '') + (raw || '') + (suffix || '');
+        }
+    }
+
+    function matchesSearch(filter, raw, extra) {
+        if (!filter) return true;
+        if (raw && raw.toLowerCase().indexOf(filter) >= 0) return true;
+        if (extra && extra.toLowerCase().indexOf(filter) >= 0) return true;
+        if (jpEnabled && raw && hasJp(raw)) {
+            var en = trJp(raw);
+            if (en && en.toLowerCase().indexOf(filter) >= 0) return true;
+        }
+        return false;
     }
 
     function buildModal() {
@@ -414,25 +1027,44 @@
         hdr.id = 'fp-cheat-hdr';
         var h3 = document.createElement('h3');
         h3.textContent = '🛠 FastPlay Cheat Menu';
+        var hdrBtns = document.createElement('div');
+        hdrBtns.style.cssText = 'display:flex;gap:6px;align-items:center;';
+        jpToggleBtn = document.createElement('button');
+        jpToggleBtn.style.cssText = 'border:1px solid #3e5585;border-radius:8px;padding:5px 9px;font:700 11px sans-serif;color:#fff;';
+        function syncJpBtn() {
+            jpToggleBtn.textContent = jpEnabled ? '🌐 JP→EN: ON' : '🌐 JP→EN';
+            jpToggleBtn.style.background = jpEnabled ? '#247a4d' : '#25314b';
+            jpToggleBtn.style.borderColor = jpEnabled ? '#4bd18c' : '#3e5585';
+        }
+        syncJpBtn();
+        jpToggleBtn.onclick = function () {
+            jpEnabled = !jpEnabled;
+            try { localStorage.setItem(JP_PREF_KEY, jpEnabled ? '1' : '0'); } catch (e) {}
+            syncJpBtn();
+            renderTab();
+        };
         var closeBtn = document.createElement('button');
         closeBtn.id = 'fp-cheat-close';
         closeBtn.textContent = '✕ Close';
         closeBtn.onclick = close;
+        hdrBtns.appendChild(jpToggleBtn);
+        hdrBtns.appendChild(closeBtn);
         hdr.appendChild(h3);
-        hdr.appendChild(closeBtn);
+        hdr.appendChild(hdrBtns);
         box.appendChild(hdr);
 
         var tabs = document.createElement('div');
         tabs.id = 'fp-cheat-tabs';
         [
             ['quick',   '⚡ Quick'],
+            ['battle',  '⚔ Battle'],
             ['tb',      '💬 Textbox'],
             ['history', '📜 History'],
             ['map',     '🧭 Map'],
-            ['party',   '👤 Party & Gold'],
+            ['party',   '👤 Party'],
             ['items',   '🎒 Items'],
-            ['vars',    '🔧 Switches & Vars'],
-            ['tp',      '🗺 Teleport']
+            ['vars',    '🔧 Vars'],
+            ['tp',      '🗺 Warp']
         ].forEach(function (t) {
             var b = document.createElement('button');
             b.textContent = t[1];
@@ -463,11 +1095,223 @@
         }
 
         if (state.activeTab === 'quick') renderQuick();
+        else if (state.activeTab === 'battle') renderBattle();
         else if (state.activeTab === 'map') renderMapEvents();
         else if (state.activeTab === 'party') renderParty();
         else if (state.activeTab === 'items') renderItems();
         else if (state.activeTab === 'vars') renderVars();
         else if (state.activeTab === 'tp') renderTeleport();
+    }
+
+    function refreshBattleUi() {
+        try {
+            var sc = window.SceneManager && SceneManager._scene;
+            if (sc && sc._statusWindow && sc._statusWindow.refresh) sc._statusWindow.refresh();
+            if (window.BattleManager && BattleManager.checkBattleEnd && window.Scene_Battle && (sc instanceof Scene_Battle)) {
+                BattleManager.checkBattleEnd();
+            }
+        } catch (e) {}
+    }
+
+    function setBattlerHp(b, val) {
+        if (!b) return;
+        if (val > 0 && b.isDead && b.isDead() && b.revive) b.revive();
+        if (b.setHp) b.setHp(val);
+        if (val <= 0 && b.addNewState && b.deathStateId) b.addNewState(b.deathStateId());
+        if (b.refresh) b.refresh();
+    }
+
+    function setBattlerMp(b, val) {
+        if (!b) return;
+        if (b.setMp) b.setMp(val);
+        if (b.refresh) b.refresh();
+    }
+
+    function getBattlerMaxTp(b) {
+        if (!b) return 100;
+        try {
+            if (typeof b.orgasmPoint === 'function') {
+                var op = b.orgasmPoint();
+                if (op > 0) return Math.round(op);
+            }
+            if (typeof b.maxTp === 'function') {
+                var mt = b.maxTp();
+                if (mt > 0) return Math.round(mt);
+            }
+        } catch (e) {}
+        return 100;
+    }
+
+    function setBattlerTp(b, val) {
+        if (!b) return;
+        val = Math.max(0, Math.round(val));
+        if (typeof b.setPleasure === 'function') b.setPleasure(val);
+        else if (b.setTp) b.setTp(val);
+        if (b.refresh) b.refresh();
+    }
+
+    function getTpLabel() {
+        try {
+            if (window.TextManager && TextManager.tpA) {
+                var t = String(TextManager.tpA).trim();
+                if (t && t.length <= 12) return t;
+            }
+        } catch (e) {}
+        return 'TP';
+    }
+
+    function clearBattlerStates(b) {
+        if (!b) return;
+        if (b.clearStates) b.clearStates();
+        if (b.clearBuffs) b.clearBuffs();
+        if (b.refresh) b.refresh();
+    }
+
+    function buffAllParams(b, up) {
+        if (!b) return;
+        for (var p = 0; p < 8; p++) {
+            if (up && b.addBuff) { b.addBuff(p, 5); b.addBuff(p, 5); }
+            else if (!up && b.addDebuff) { b.addDebuff(p, 5); b.addDebuff(p, 5); }
+        }
+        if (b.refresh) b.refresh();
+    }
+
+    function renderBattle() {
+        var inBattle = !!(window.SceneManager && window.Scene_Battle && (SceneManager._scene instanceof Scene_Battle));
+        var enemies = (inBattle && window.$gameTroop && $gameTroop.members) ? $gameTroop.members() : [];
+        var party = ($gameParty.battleMembers ? $gameParty.battleMembers() : ($gameParty.members ? $gameParty.members() : []));
+
+        // Quick bulk controls
+        var bulk = document.createElement('div');
+        bulk.className = 'fpc-card';
+        bulk.innerHTML = '<div class="fpc-card-hdr"><span>⚡ Bulk Battle Actions</span><span style="font-size:11px;color:#8fb4e8;">'
+            + (inBattle ? 'In Battle' : 'Out of Battle (Party Only)') + '</span></div>';
+
+        var tpName = getTpLabel();
+        var pRow = document.createElement('div');
+        pRow.className = 'fpc-stat-row';
+        var pLbl = document.createElement('span'); pLbl.className = 'fpc-stat-lbl'; pLbl.textContent = 'All Party:';
+        pRow.appendChild(pLbl);
+        [
+            ['Full All', '#247a4d', function () { party.forEach(function (a) { setBattlerHp(a, a.mhp); setBattlerMp(a, a.mmp); setBattlerTp(a, getBattlerMaxTp(a)); clearBattlerStates(a); }); }],
+            ['HP 1', null, function () { party.forEach(function (a) { setBattlerHp(a, 1); }); }],
+            ['MP Full', null, function () { party.forEach(function (a) { setBattlerMp(a, a.mmp); }); }],
+            [tpName + ' 0', null, function () { party.forEach(function (a) { setBattlerTp(a, 0); }); }],
+            [tpName + ' Full', null, function () { party.forEach(function (a) { setBattlerTp(a, getBattlerMaxTp(a)); }); }],
+            ['+Buffs', null, function () { party.forEach(function (a) { buffAllParams(a, true); }); }]
+        ].forEach(function (act) {
+            var b = document.createElement('button');
+            b.className = 'fpc-mini';
+            if (act[1]) b.style.background = act[1];
+            b.textContent = act[0];
+            b.onclick = function () { act[2](); refreshBattleUi(); renderTab(); };
+            pRow.appendChild(b);
+        });
+        bulk.appendChild(pRow);
+
+        if (enemies.length > 0) {
+            var eRow = document.createElement('div');
+            eRow.className = 'fpc-stat-row';
+            var eLbl = document.createElement('span'); eLbl.className = 'fpc-stat-lbl'; eLbl.textContent = 'All Enemies:';
+            eRow.appendChild(eLbl);
+            [
+                ['HP 0', '#a33240', function () { enemies.forEach(function (e) { setBattlerHp(e, 0); }); }],
+                ['HP 1', '#8a4f24', function () { enemies.forEach(function (e) { setBattlerHp(e, 1); }); }],
+                ['HP Full', null, function () { enemies.forEach(function (e) { setBattlerHp(e, e.mhp); }); }],
+                ['MP 0', null, function () { enemies.forEach(function (e) { setBattlerMp(e, 0); }); }],
+                [tpName + ' 0', null, function () { enemies.forEach(function (e) { setBattlerTp(e, 0); }); }],
+                [tpName + ' 99%', '#6e3a7a', function () { enemies.forEach(function (e) { var m = getBattlerMaxTp(e); setBattlerTp(e, Math.max(1, m - 1)); }); }],
+                [tpName + ' Full', '#9e3276', function () { enemies.forEach(function (e) { setBattlerTp(e, getBattlerMaxTp(e)); }); }],
+                ['-Debuff', null, function () { enemies.forEach(function (e) { buffAllParams(e, false); }); }],
+                ['⏭ End Turn', '#394f78', function () { close(); endBattleTurn(); }],
+                ['⚔ Win', '#2b5c96', function () { close(); battleVictory(); }]
+            ].forEach(function (act) {
+                var b = document.createElement('button');
+                b.className = 'fpc-mini';
+                if (act[1]) b.style.background = act[1];
+                b.textContent = act[0];
+                b.onclick = function () { act[2](); refreshBattleUi(); renderTab(); };
+                eRow.appendChild(b);
+            });
+            bulk.appendChild(eRow);
+        }
+        bodyEl.appendChild(bulk);
+
+        function addBattlerCard(b, isEnemy) {
+            if (!b) return;
+            var card = document.createElement('div');
+            card.className = 'fpc-card';
+            if (isEnemy) card.style.borderColor = '#5c3340';
+
+            var statesArr = (b.states ? b.states() : []).map(function (s) { return s && s.name; }).filter(Boolean);
+            var hdr = document.createElement('div');
+            hdr.className = 'fpc-card-hdr';
+            hdr.innerHTML = '<span>' + (isEnemy ? '👹 ' : '🛡 ') + (b.name ? b.name() : 'Battler') + '</span>'
+                + '<span style="font-size:11px;color:' + (isEnemy ? '#f2a2ab' : '#9ad1b0') + ';">'
+                + (statesArr.length ? statesArr.slice(0, 3).join(', ') : (b.isDead && b.isDead() ? 'KO' : 'OK')) + '</span>';
+            card.appendChild(hdr);
+
+            var maxTp = getBattlerMaxTp(b);
+            var curTp = (typeof b.pleasure === 'number' && typeof b.orgasmPoint === 'function') ? Math.round(b.pleasure) : b.tp;
+            function addStatControls(label, cur, max, onSet, presets) {
+                var row = document.createElement('div');
+                row.className = 'fpc-stat-row';
+                var lbl = document.createElement('span');
+                lbl.className = 'fpc-stat-lbl';
+                lbl.textContent = label + ': ' + cur + '/' + max;
+                row.appendChild(lbl);
+                (presets || [['0', 0], ['1', 1], ['Full', max]]).forEach(function (p) {
+                    var btn = document.createElement('button');
+                    btn.className = 'fpc-mini';
+                    btn.textContent = p[0];
+                    btn.onclick = function () { onSet(p[1]); refreshBattleUi(); renderTab(); };
+                    row.appendChild(btn);
+                });
+                var setBtn = document.createElement('button');
+                setBtn.className = 'fpc-mini';
+                setBtn.textContent = 'Set';
+                setBtn.onclick = function () {
+                    var v = window.prompt('Set ' + label + ' (0–' + max + '):', String(cur));
+                    if (v === null) return;
+                    var n = parseInt(v, 10);
+                    if (!isNaN(n)) { onSet(n); refreshBattleUi(); renderTab(); }
+                };
+                row.appendChild(setBtn);
+                card.appendChild(row);
+            }
+
+            addStatControls('HP', b.hp, b.mhp, function (v) { setBattlerHp(b, v); });
+            addStatControls('MP', b.mp, b.mmp, function (v) { setBattlerMp(b, v); });
+            addStatControls(tpName, curTp, maxTp, function (v) { setBattlerTp(b, v); }, [
+                ['0', 0],
+                ['50%', Math.round(maxTp * 0.5)],
+                ['99%', Math.max(1, maxTp - 1)],
+                ['Full', maxTp]
+            ]);
+
+            var extraRow = document.createElement('div');
+            extraRow.className = 'fpc-stat-row';
+            var exLbl = document.createElement('span'); exLbl.className = 'fpc-stat-lbl'; exLbl.textContent = 'Stats/States:';
+            extraRow.appendChild(exLbl);
+            [
+                ['Clear States', function () { clearBattlerStates(b); }],
+                ['+All Buffs', function () { buffAllParams(b, true); }],
+                ['-All Debuffs', function () { buffAllParams(b, false); }]
+            ].forEach(function (act) {
+                var btn = document.createElement('button');
+                btn.className = 'fpc-mini';
+                btn.textContent = act[0];
+                btn.onclick = function () { act[1](); refreshBattleUi(); renderTab(); };
+                extraRow.appendChild(btn);
+            });
+            card.appendChild(extraRow);
+            bodyEl.appendChild(card);
+        }
+
+        if (enemies.length > 0) {
+            enemies.forEach(function (e) { addBattlerCard(e, true); });
+        }
+        party.forEach(function (a) { addBattlerCard(a, false); });
     }
 
     function renderHistory() {
@@ -571,19 +1415,25 @@
                 var db = Math.abs(b.x - px) + Math.abs(b.y - py);
                 return da - db;
             });
+            if (jpEnabled) {
+                warmJpBatch(events.map(function (ev) {
+                    var d = ev.event ? ev.event() : null;
+                    return (d && d.name) ? d.name : '';
+                }));
+            }
             var shown = 0;
             events.forEach(function (ev) {
                 var data = ev.event ? ev.event() : null;
                 var name = (data && data.name) ? data.name : ('Event #' + ev.eventId());
                 var kind = classifyEvent(ev);
-                if (filter && name.toLowerCase().indexOf(filter) < 0 && kind.toLowerCase().indexOf(filter) < 0) return;
+                if (!matchesSearch(filter, name, kind)) return;
                 shown++;
                 var dist = Math.abs(ev.x - px) + Math.abs(ev.y - py);
                 var r = document.createElement('div');
                 r.className = 'fpc-row';
                 var nm = document.createElement('span');
                 nm.className = 'nm';
-                nm.textContent = kind + ' • ' + name + ' (' + ev.x + ',' + ev.y + ' • ' + dist + 'm)';
+                setDualLabel(nm, kind + ' • ', name, ' (' + ev.x + ',' + ev.y + ' • ' + dist + 'm)');
                 r.appendChild(nm);
 
                 var warpBtn = document.createElement('button');
@@ -660,6 +1510,9 @@
         g.appendChild(mkBtn('Hide Textbox: ' + (tbCfg.hideBox ? 'ON' : 'OFF'), tbCfg.hideBox ? 'on' : '', function () {
             tbCfg.hideBox = !tbCfg.hideBox; saveTb(); renderTab();
         }));
+        g.appendChild(mkBtn('Hide Quick Btns: ' + (tbCfg.hideQuickButtons ? 'ON' : 'OFF'), tbCfg.hideQuickButtons ? 'on' : '', function () {
+            tbCfg.hideQuickButtons = !tbCfg.hideQuickButtons; saveTb(); renderTab();
+        }));
         g.appendChild(mkBtn('Instant Text: ' + (tbCfg.instantText ? 'ON' : 'OFF'), tbCfg.instantText ? 'on' : '', function () {
             tbCfg.instantText = !tbCfg.instantText; saveTb(); renderTab();
         }));
@@ -669,7 +1522,7 @@
         g.appendChild(mkBtn('↺ Reset Textbox', '', function () {
             tbCfg.bgOpacity = 100; tbCfg.textOpacity = 100;
             tbCfg.offsetX = 0; tbCfg.offsetY = 0; tbCfg.scale = 100;
-            tbCfg.hideBox = false; tbCfg.instantText = false;
+            tbCfg.hideBox = false; tbCfg.hideQuickButtons = false; tbCfg.instantText = false;
             saveTb();
             var mw = window.SceneManager && SceneManager._scene && SceneManager._scene._messageWindow;
             if (mw && mw._fpBaseX !== undefined) { mw.x = mw._fpBaseX; mw.y = mw._fpBaseY; }
@@ -704,7 +1557,11 @@
         g.appendChild(mkBtn('No Encounters: ' + (state.noEncounters ? 'ON' : 'OFF'), state.noEncounters ? 'on' : '', function () {
             state.noEncounters = !state.noEncounters; renderTab();
         }));
-        g.appendChild(mkBtn('Speed: ' + state.speed + '×', state.speed > 1 ? 'on' : '', function () {
+        g.appendChild(mkBtn('Move Speed: ' + MOVE_MODES[state.moveIdx].label, state.moveIdx > 0 ? 'on' : '', function () {
+            cycleMoveSpeed();
+            renderTab();
+        }));
+        g.appendChild(mkBtn('Game Speed: ' + state.speed + '×', state.speed > 1 ? 'on' : '', function () {
             var sp = [1, 1.5, 2, 3, 5];
             state.speed = sp[(sp.indexOf(state.speed) + 1) % sp.length];
             renderTab();
@@ -715,6 +1572,18 @@
         g.appendChild(mkBtn('💾 Open Save Menu', '', function () {
             close();
             if (window.SceneManager && window.Scene_Save) SceneManager.push(Scene_Save);
+        }));
+        g.appendChild(mkBtn('⚡ Quick Save (Slot ' + quickSaveSlot() + ')', 'accent', function () {
+            close();
+            quickSave();
+        }));
+        g.appendChild(mkBtn('📂 Quick Load (Slot ' + quickSaveSlot() + ')', '', function () {
+            close();
+            quickLoad();
+        }));
+        g.appendChild(mkBtn('⏪ Rewind (' + rewindStack.length + ' saved)', '', function () {
+            close();
+            rewindStep();
         }));
         g.appendChild(mkBtn('🔓 Unstick Cutscene', '', function () {
             close();
@@ -750,7 +1619,7 @@
             r.className = 'fpc-row';
             var nm = document.createElement('span');
             nm.className = 'nm';
-            nm.textContent = actor.name() + '  Lv.' + actor.level + '  (HP ' + actor.hp + '/' + actor.mhp + ')';
+            setDualLabel(nm, '', actor.name(), '  Lv.' + actor.level + '  (HP ' + actor.hp + '/' + actor.mhp + ')');
             r.appendChild(nm);
 
             var lv1 = document.createElement('button');
@@ -800,12 +1669,17 @@
             var db = state.itemKind === 'weapons' ? window.$dataWeapons
                 : (state.itemKind === 'armors' ? window.$dataArmors : window.$dataItems);
             if (!db) return;
+            if (jpEnabled) {
+                var allNames = [];
+                for (var j = 1; j < db.length; j++) if (db[j] && db[j].name) allNames.push(db[j].name);
+                warmJpBatch(allNames);
+            }
             var filter = q.value.trim().toLowerCase();
             var shown = 0;
             for (var i = 1; i < db.length && shown < 80; i++) {
                 var item = db[i];
                 if (!item || !item.name) continue;
-                if (filter && item.name.toLowerCase().indexOf(filter) < 0) continue;
+                if (!matchesSearch(filter, item.name, String(item.id))) continue;
                 shown++;
                 (function (it) {
                     var r = document.createElement('div');
@@ -813,7 +1687,7 @@
                     var cnt = $gameParty.numItems ? $gameParty.numItems(it) : 0;
                     var nm = document.createElement('span');
                     nm.className = 'nm';
-                    nm.textContent = '#' + it.id + ' ' + it.name + ' (x' + cnt + ')';
+                    setDualLabel(nm, '#' + it.id + ' ', it.name, ' (x' + cnt + ')');
                     r.appendChild(nm);
                     [1, 10, 99].forEach(function (n) {
                         var b = document.createElement('button');
@@ -830,9 +1704,17 @@
     }
 
     function renderVars() {
+        var pinTotal = pinCfg.switches.length + pinCfg.variables.length;
+        var diffList = varSnapshot ? computeVarDiff() : [];
+
         var top = document.createElement('div');
-        top.style.cssText = 'display:flex;gap:6px;margin-bottom:8px;';
-        [['switches', 'Switches'], ['variables', 'Variables']].forEach(function (k) {
+        top.style.cssText = 'display:flex;gap:5px;margin-bottom:6px;flex-wrap:wrap;align-items:center;';
+        [
+            ['switches',  'Switches'],
+            ['variables', 'Variables'],
+            ['pinned',    '📌 Pinned' + (pinTotal ? (' (' + pinTotal + ')') : '')],
+            ['diff',      'Δ Diff' + (varSnapshot ? (' (' + diffList.length + ')') : '')]
+        ].forEach(function (k) {
             var b = document.createElement('button');
             b.className = 'fpc-mini';
             if (state.varKind === k[0]) b.style.background = '#3474bd';
@@ -840,56 +1722,145 @@
             b.onclick = function () { state.varKind = k[0]; renderTab(); };
             top.appendChild(b);
         });
+
+        var snapBtn = document.createElement('button');
+        snapBtn.className = 'fpc-mini';
+        snapBtn.style.background = varSnapshot ? '#247a4d' : '#2b5c96';
+        snapBtn.textContent = varSnapshot ? ('📸 Re-Snap (' + varSnapshot.time + ')') : '📸 Snapshot';
+        snapBtn.onclick = function () { takeVarSnapshot(); renderTab(); };
+        top.appendChild(snapBtn);
+        bodyEl.appendChild(top);
+
+        var searchRow = document.createElement('div');
+        searchRow.style.cssText = 'display:flex;gap:6px;margin-bottom:8px;align-items:center;';
         var q = document.createElement('input');
         q.className = 'fpc-in'; q.placeholder = 'Search by name or #id…'; q.style.flex = '1';
-        top.appendChild(q);
-        bodyEl.appendChild(top);
+        searchRow.appendChild(q);
+        if (state.varKind === 'pinned') {
+            var hudBtn = document.createElement('button');
+            hudBtn.className = 'fpc-mini';
+            hudBtn.style.background = pinCfg.hudOn ? '#247a4d' : '#33415e';
+            hudBtn.textContent = '👁 Watch HUD: ' + (pinCfg.hudOn ? 'ON' : 'OFF');
+            hudBtn.onclick = function () { pinCfg.hudOn = !pinCfg.hudOn; savePins(); renderTab(); };
+            searchRow.appendChild(hudBtn);
+        }
+        bodyEl.appendChild(searchRow);
 
         var list = document.createElement('div');
         bodyEl.appendChild(list);
 
+        function appendVarRow(kind, id, lbl, diffSuffix) {
+            var r = document.createElement('div');
+            r.className = 'fpc-row';
+
+            var pinB = document.createElement('button');
+            pinB.className = 'fpc-mini';
+            var pinned = isPinned(kind, id);
+            pinB.style.background = pinned ? '#9a6b18' : '#1e273b';
+            pinB.style.padding = '3px 6px';
+            pinB.textContent = '📌';
+            pinB.onclick = function () { togglePin(kind, id); renderTab(); };
+            r.appendChild(pinB);
+
+            var nm = document.createElement('span');
+            nm.className = 'nm';
+            var prefix = (state.varKind === 'pinned' || state.varKind === 'diff')
+                ? ((kind === 'switches' ? 'S#' : 'V#') + id + ' ')
+                : ('#' + id + ' ');
+            setDualLabel(nm, prefix, lbl || '(unnamed)', diffSuffix || '');
+            r.appendChild(nm);
+
+            if (kind === 'switches') {
+                var on = $gameSwitches.value(id);
+                var b = document.createElement('button');
+                b.className = 'fpc-mini';
+                b.style.background = on ? '#247a4d' : '#4a2832';
+                b.textContent = on ? 'ON' : 'OFF';
+                b.onclick = function () { $gameSwitches.setValue(id, !on); updateWatchHud(); drawList(); };
+                r.appendChild(b);
+            } else {
+                var inp = document.createElement('input');
+                inp.className = 'fpc-in';
+                inp.style.width = '76px';
+                inp.value = String($gameVariables.value(id));
+                var setB = document.createElement('button');
+                setB.className = 'fpc-mini'; setB.textContent = 'Set';
+                setB.onclick = function () {
+                    var v = Number(inp.value);
+                    $gameVariables.setValue(id, isNaN(v) ? inp.value : v);
+                    updateWatchHud();
+                    drawList();
+                };
+                r.appendChild(inp); r.appendChild(setB);
+            }
+            list.appendChild(r);
+        }
+
         function drawList() {
             list.innerHTML = '';
-            var names = state.varKind === 'switches' ? ($dataSystem && $dataSystem.switches) : ($dataSystem && $dataSystem.variables);
-            if (!names) return;
             var filter = q.value.trim().toLowerCase();
+            var swNames = ($dataSystem && $dataSystem.switches) || [];
+            var vaNames = ($dataSystem && $dataSystem.variables) || [];
+
+            if (state.varKind === 'pinned') {
+                if (jpEnabled) {
+                    var pNames = [];
+                    pinCfg.switches.forEach(function (id) { if (swNames[id]) pNames.push(swNames[id]); });
+                    pinCfg.variables.forEach(function (id) { if (vaNames[id]) pNames.push(vaNames[id]); });
+                    warmJpBatch(pNames);
+                }
+                var shownP = 0;
+                pinCfg.variables.forEach(function (id) {
+                    var lbl = vaNames[id] || '';
+                    if (!matchesSearch(filter, lbl, String(id))) return;
+                    shownP++;
+                    appendVarRow('variables', id, lbl, '');
+                });
+                pinCfg.switches.forEach(function (id) {
+                    var lbl = swNames[id] || '';
+                    if (!matchesSearch(filter, lbl, String(id))) return;
+                    shownP++;
+                    appendVarRow('switches', id, lbl, '');
+                });
+                if (shownP === 0) {
+                    list.innerHTML = '<div style="padding:14px;color:#8fa3c7;">No pinned variables or switches yet. Tap 📌 on any row in Switches, Variables, or Δ Diff to pin it here (and optionally show it in the Watch HUD).</div>';
+                }
+                return;
+            }
+
+            if (state.varKind === 'diff') {
+                if (!varSnapshot) {
+                    list.innerHTML = '<div style="padding:14px;color:#8fa3c7;">Tap <b>📸 Snapshot</b> before an event or choice, play a bit, then come back here to see every switch and variable that changed!</div>';
+                    return;
+                }
+                var diffs = computeVarDiff();
+                if (jpEnabled) warmJpBatch(diffs.map(function (d) { return d.label; }));
+                var shownD = 0;
+                diffs.forEach(function (d) {
+                    if (!matchesSearch(filter, d.label, String(d.id))) return;
+                    shownD++;
+                    appendVarRow(d.kind, d.id, d.label, '  [' + d.prev + ' → ' + d.cur + ']');
+                });
+                if (shownD === 0) {
+                    list.innerHTML = '<div style="padding:14px;color:#8fa3c7;">No switches or variables have changed since snapshot (' + varSnapshot.time + ').</div>';
+                }
+                return;
+            }
+
+            var names = state.varKind === 'switches' ? swNames : vaNames;
+            if (!names.length) return;
+            if (jpEnabled) {
+                var allNames = [];
+                for (var j = 1; j < names.length; j++) if (names[j]) allNames.push(names[j]);
+                warmJpBatch(allNames);
+            }
             var shown = 0;
             for (var i = 1; i < names.length && shown < 80; i++) {
                 var label = names[i] || '';
-                if (filter && label.toLowerCase().indexOf(filter) < 0 && String(i) !== filter) continue;
+                if (!matchesSearch(filter, label, String(i))) continue;
                 if (!filter && !label) continue;
                 shown++;
-                (function (id, lbl) {
-                    var r = document.createElement('div');
-                    r.className = 'fpc-row';
-                    var nm = document.createElement('span');
-                    nm.className = 'nm';
-                    nm.textContent = '#' + id + ' ' + (lbl || '(unnamed)');
-                    r.appendChild(nm);
-                    if (state.varKind === 'switches') {
-                        var on = $gameSwitches.value(id);
-                        var b = document.createElement('button');
-                        b.className = 'fpc-mini';
-                        b.style.background = on ? '#247a4d' : '#4a2832';
-                        b.textContent = on ? 'ON' : 'OFF';
-                        b.onclick = function () { $gameSwitches.setValue(id, !on); drawList(); };
-                        r.appendChild(b);
-                    } else {
-                        var inp = document.createElement('input');
-                        inp.className = 'fpc-in';
-                        inp.style.width = '84px';
-                        inp.value = String($gameVariables.value(id));
-                        var setB = document.createElement('button');
-                        setB.className = 'fpc-mini'; setB.textContent = 'Set';
-                        setB.onclick = function () {
-                            var v = Number(inp.value);
-                            $gameVariables.setValue(id, isNaN(v) ? inp.value : v);
-                            drawList();
-                        };
-                        r.appendChild(inp); r.appendChild(setB);
-                    }
-                    list.appendChild(r);
-                })(i, label);
+                appendVarRow(state.varKind, i, label, '');
             }
         }
         q.oninput = drawList;
@@ -916,19 +1887,24 @@
         function drawMaps() {
             list.innerHTML = '';
             if (!window.$dataMapInfos) return;
+            if (jpEnabled) {
+                var allMaps = [];
+                for (var j = 1; j < $dataMapInfos.length; j++) if ($dataMapInfos[j] && $dataMapInfos[j].name) allMaps.push($dataMapInfos[j].name);
+                warmJpBatch(allMaps);
+            }
             var filter = q.value.trim().toLowerCase();
             var shown = 0;
             for (var i = 1; i < $dataMapInfos.length && shown < 80; i++) {
                 var m = $dataMapInfos[i];
                 if (!m || !m.name) continue;
-                if (filter && m.name.toLowerCase().indexOf(filter) < 0 && String(m.id) !== filter) continue;
+                if (!matchesSearch(filter, m.name, String(m.id))) continue;
                 shown++;
                 (function (map) {
                     var r = document.createElement('div');
                     r.className = 'fpc-row';
                     var nm = document.createElement('span');
                     nm.className = 'nm';
-                    nm.textContent = '#' + map.id + ' ' + map.name;
+                    setDualLabel(nm, '#' + map.id + ' ', map.name, '');
                     var go = document.createElement('button');
                     go.className = 'fpc-mini'; go.style.background = '#2b5c96'; go.textContent = 'Warp';
                     go.onclick = function () {
@@ -967,13 +1943,22 @@
         toggle: function () { if (state.open) close(); else open(); },
         isOpen: function () { return state.open; },
         setSpeed: function (m) { state.speed = m; },
+        cycleMoveSpeed: cycleMoveSpeed,
+        getMoveMode: function () { return MOVE_MODES[state.moveIdx]; },
+        onMoveChange: function (fn) { moveListeners.push(fn); },
         cycleAuto: cycleAuto,
         cancelAuto: cancelAuto,
         getAutoMode: function () { return AUTO_MODES[state.autoIdx]; },
         onAutoChange: function (fn) { autoListeners.push(fn); },
         toggleHideBox: function () { tbCfg.hideBox = !tbCfg.hideBox; saveTb(); return tbCfg.hideBox; },
+        quickSave: quickSave,
+        quickLoad: quickLoad,
+        rewind: rewindStep,
+        rewindCount: function () { return rewindStack.length; },
+        takeVarSnapshot: takeVarSnapshot,
         unstickCutscene: unstickCutscene,
         recoverParty: recoverParty,
-        battleVictory: battleVictory
+        battleVictory: battleVictory,
+        endTurn: endBattleTurn
     };
 }());

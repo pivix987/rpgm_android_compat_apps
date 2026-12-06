@@ -24,7 +24,9 @@ public class GameConfig {
         public boolean halfResLighting = true;
         public boolean fixOversizedTextures = true;
         public boolean opusLoops = true;
+        public boolean easierNpcInteract = true;
         public boolean enableCheats = true;
+        public boolean translateJpCheats = false;
         public boolean showGamepad = true;
         public int gamepadOpacity = 65;   // 20..100
         public int gamepadScale = 100;    // 70..140
@@ -39,7 +41,9 @@ public class GameConfig {
             s.halfResLighting = halfResLighting;
             s.fixOversizedTextures = fixOversizedTextures;
             s.opusLoops = opusLoops;
+            s.easierNpcInteract = easierNpcInteract;
             s.enableCheats = enableCheats;
+            s.translateJpCheats = translateJpCheats;
             s.showGamepad = showGamepad;
             s.gamepadOpacity = gamepadOpacity;
             s.gamepadScale = gamepadScale;
@@ -57,7 +61,9 @@ public class GameConfig {
                 o.put("halfResLighting", halfResLighting);
                 o.put("fixOversizedTextures", fixOversizedTextures);
                 o.put("opusLoops", opusLoops);
+                o.put("easierNpcInteract", easierNpcInteract);
                 o.put("enableCheats", enableCheats);
+                o.put("translateJpCheats", translateJpCheats);
                 o.put("showGamepad", showGamepad);
                 o.put("gamepadOpacity", gamepadOpacity);
                 o.put("gamepadScale", gamepadScale);
@@ -77,7 +83,9 @@ public class GameConfig {
             s.halfResLighting = o.optBoolean("halfResLighting", s.halfResLighting);
             s.fixOversizedTextures = o.optBoolean("fixOversizedTextures", s.fixOversizedTextures);
             s.opusLoops = o.optBoolean("opusLoops", s.opusLoops);
+            s.easierNpcInteract = o.optBoolean("easierNpcInteract", s.easierNpcInteract);
             s.enableCheats = o.optBoolean("enableCheats", s.enableCheats);
+            s.translateJpCheats = o.optBoolean("translateJpCheats", s.translateJpCheats);
             s.showGamepad = o.optBoolean("showGamepad", s.showGamepad);
             s.gamepadOpacity = Math.max(20, Math.min(100, o.optInt("gamepadOpacity", s.gamepadOpacity)));
             s.gamepadScale = Math.max(70, Math.min(140, o.optInt("gamepadScale", s.gamepadScale)));

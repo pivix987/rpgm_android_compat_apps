@@ -37,8 +37,8 @@
         var source = bitmap._canvas || bitmap._image;
         var frame = sprite._realFrame || sprite._frame;
         var x = Math.floor(frame.x), y = Math.floor(frame.y);
-        var w = Math.min(Math.floor(frame.width) || bitmap.width, bitmap.width - x);
-        var h = Math.min(Math.floor(frame.height) || bitmap.height, bitmap.height - y);
+        var w = Math.min(Math.floor(frame.width), bitmap.width - x);
+        var h = Math.min(Math.floor(frame.height), bitmap.height - y);
         if (!source || w <= 0 || h <= 0) return;
         var scale = Math.min(1, limit / w, limit / h);
         var cw = Math.max(1, Math.floor(w * scale)), ch = Math.max(1, Math.floor(h * scale));
@@ -151,6 +151,70 @@
                         } finally {
                             if (origRender) renderer.render = origRender;
                         }
+                    };
+                }
+
+                // Generic mobile RAM/VRAM protection: cap ImageCache.limit and unpin oldest stale
+                // non-system, non-current-scene image reservations on map changes whenever total
+                // decoded cache exceeds a safe mobile budget.
+                var MOBILE_CACHE_LIMIT_PX = 100 * 1000 * 1000;
+                var MOBILE_RESERVED_BUDGET_PX = 140 * 1000 * 1000;
+                if (typeof ImageCache !== 'undefined' && typeof ImageCache.limit === 'number' && ImageCache.limit > MOBILE_CACHE_LIMIT_PX) {
+                    ImageCache.limit = MOBILE_CACHE_LIMIT_PX;
+                }
+                function trimStaleImageCache(aggressive) {
+                    try {
+                        var cache = window.ImageManager && ImageManager._imageCache;
+                        var items = cache && cache._items;
+                        if (!items) return;
+                        var sysId = ImageManager._systemReservationId;
+                        var defId = ImageManager._defaultReservationId;
+                        var scId = window.SceneManager && SceneManager._scene && SceneManager._scene._imageReservationId;
+                        if (aggressive) {
+                            var totalPx = 0;
+                            var evictable = [];
+                            var keys = Object.keys(items);
+                            for (var i = 0; i < keys.length; i++) {
+                                var k = keys[i];
+                                var it = items[k];
+                                if (!it || !it.bitmap || !it.bitmap.width || !it.bitmap.height) continue;
+                                var px = it.bitmap.width * it.bitmap.height;
+                                totalPx += px;
+                                var rid = it.reservationId;
+                                var url = String(it.bitmap._url || k);
+                                if (rid !== undefined && rid !== null && rid !== sysId && rid !== defId && rid !== scId
+                                        && url.indexOf('img/system/') < 0) {
+                                    evictable.push({ item: it, px: px, touch: it.touch || 0 });
+                                }
+                            }
+                            if (totalPx > MOBILE_RESERVED_BUDGET_PX && evictable.length) {
+                                evictable.sort(function (a, b) { return a.touch - b.touch; });
+                                for (var j = 0; j < evictable.length && totalPx > MOBILE_RESERVED_BUDGET_PX; j++) {
+                                    delete evictable[j].item.reservationId;
+                                    totalPx -= evictable[j].px;
+                                }
+                            }
+                        }
+                        if (cache._truncateCache) cache._truncateCache();
+                        if (aggressive && window.Graphics && Graphics._renderer && Graphics._renderer.textureGC && Graphics._renderer.textureGC.run) {
+                            Graphics._renderer.textureGC.run();
+                        }
+                    } catch (e) {}
+                }
+                if (typeof Game_Map !== 'undefined' && Game_Map.prototype && Game_Map.prototype.setup) {
+                    var origMapSetup = Game_Map.prototype.setup;
+                    Game_Map.prototype.setup = function () {
+                        trimStaleImageCache(true);
+                        return origMapSetup.apply(this, arguments);
+                    };
+                }
+                if (typeof SceneManager !== 'undefined' && SceneManager.changeScene) {
+                    var origChangeScene = SceneManager.changeScene;
+                    SceneManager.changeScene = function () {
+                        var wasChanging = this.isSceneChanging && this.isSceneChanging() && (!this.isCurrentSceneBusy || !this.isCurrentSceneBusy());
+                        var res = origChangeScene.apply(this, arguments);
+                        if (wasChanging) trimStaleImageCache(false);
+                        return res;
                     };
                 }
 
